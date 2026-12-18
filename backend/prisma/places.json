@@ -1,0 +1,107 @@
+[
+ {
+  "name": "Vijayawada",
+  "lat": 16.5062,
+  "lon": 80.648
+ },
+ {
+  "name": "Benz Circle, Vijayawada",
+  "lat": 16.497,
+  "lon": 80.655
+ },
+ {
+  "name": "Guntur",
+  "lat": 16.3067,
+  "lon": 80.4365
+ },
+ {
+  "name": "Tenali",
+  "lat": 16.243,
+  "lon": 80.64
+ },
+ {
+  "name": "Machilipatnam",
+  "lat": 16.1875,
+  "lon": 81.1389
+ },
+ {
+  "name": "Eluru",
+  "lat": 16.7107,
+  "lon": 81.0952
+ },
+ {
+  "name": "Rajahmundry",
+  "lat": 17.0005,
+  "lon": 81.804
+ },
+ {
+  "name": "Kakinada",
+  "lat": 16.9891,
+  "lon": 82.2475
+ },
+ {
+  "name": "Visakhapatnam",
+  "lat": 17.6868,
+  "lon": 83.2185
+ },
+ {
+  "name": "Nellore",
+  "lat": 14.4426,
+  "lon": 79.9865
+ },
+ {
+  "name": "Tirupati",
+  "lat": 13.6288,
+  "lon": 79.4192
+ },
+ {
+  "name": "Kurnool",
+  "lat": 15.8281,
+  "lon": 78.0373
+ },
+ {
+  "name": "Anantapur",
+  "lat": 14.6819,
+  "lon": 77.6006
+ },
+ {
+  "name": "Hyderabad",
+  "lat": 17.385,
+  "lon": 78.4867
+ },
+ {
+  "name": "Secunderabad",
+  "lat": 17.4399,
+  "lon": 78.4983
+ },
+ {
+  "name": "Kukatpally, Hyderabad",
+  "lat": 17.4948,
+  "lon": 78.3996
+ },
+ {
+  "name": "Dilsukhnagar, Hyderabad",
+  "lat": 17.3688,
+  "lon": 78.5247
+ },
+ {
+  "name": "Warangal",
+  "lat": 17.9689,
+  "lon": 79.5941
+ },
+ {
+  "name": "Karimnagar",
+  "lat": 18.4386,
+  "lon": 79.1288
+ },
+ {
+  "name": "Khammam",
+  "lat": 17.2473,
+  "lon": 80.1514
+ },
+ {
+  "name": "Nizamabad",
+  "lat": 18.6725,
+  "lon": 78.0941
+ }
+]

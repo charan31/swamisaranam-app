@@ -1,0 +1,409 @@
+// SwamiSaranam data model.
+//
+// Design rules (from the product brief):
+//  - Role is set only by the server. No API accepts a role from a client.
+//  - A Guruswami code identifies a Guruswami. It is never a credential.
+//  - Member data is stored in typed columns, never in one JSON field.
+//  - No uploaded proof documents. An application keeps a short statement and referees only.
+//  - Engagement is stored as daily aggregate counters with no user link. No rankings exist.
+//  - Deeksha titles beyond those the brief names are free text entered by the user, never seeded.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  SWAMI
+  GURUSWAMI
+  ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+enum DeekshaStatus {
+  ACTIVE
+  COMPLETED
+}
+
+enum ApplicationStatus {
+  SUBMITTED
+  MORE_INFO
+  APPROVED
+  REJECTED
+}
+
+enum AssociationStatus {
+  PENDING
+  ACTIVE
+  DECLINED
+  ENDED
+}
+
+enum AssociationVia {
+  CODE
+  NEARBY
+  INVITE
+}
+
+enum NotificationType {
+  POOJA_DONE
+  NIYAMAM_DONE
+  DEEKSHA_STARTED
+  JOIN_REQUEST
+}
+
+enum ContentCategory {
+  SARANAM
+  THOUGHT
+  STORY
+  TATTVAM
+  BHAJAN
+  TRIVIA
+}
+
+enum ContentStatus {
+  DRAFT
+  IN_REVIEW
+  APPROVED
+  WITHDRAWN
+}
+
+enum EngagementKind {
+  LISTEN
+  READ
+  SAVE
+  SHARE
+}
+
+model User {
+  id              String        @id @default(uuid()) @db.Uuid
+  phone           String        @unique
+  role            Role          @default(SWAMI)
+  status          AccountStatus @default(ACTIVE)
+  displayName     String        @default("")
+  language        String        @default("te")
+  city            String        @default("")
+  /// Deekshas the Swami reports from before using the app. Optional.
+  priorDeekshas   Int           @default(0)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  sessions            Session[]
+  deekshas            DeekshaRecord[]
+  guruApplication     GuruApplication?    @relation("Applicant")
+  reviewedApplication GuruApplication[]   @relation("Reviewer")
+  guruProfile         GuruProfile?
+  swamiLinks          Association[]       @relation("AssocSwami")
+  guruLinks           Association[]       @relation("AssocGuru")
+  poojaDays           PoojaDay[]
+  niyamamDays         NiyamamDay[]
+  favourites          Favourite[]
+  notifications       Notification[]      @relation("NotifRecipient")
+  notificationsMade   Notification[]      @relation("NotifActor")
+  irumudiList         IrumudiList?
+  ticks               IrumudiTick[]
+  events              CommunityEvent[]
+  auditLogs           AuditLog[]
+  contentCreated      ContentItem[]
+}
+
+model OtpChallenge {
+  id        String    @id @default(uuid()) @db.Uuid
+  phone     String
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int       @default(0)
+  consumedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([phone, createdAt])
+}
+
+model Session {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @db.Uuid
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Place {
+  id       String @id @default(uuid()) @db.Uuid
+  name     String
+  district String @default("")
+  state    String @default("")
+  lat      Float
+  lon      Float
+
+  @@unique([name, state])
+  @@index([name])
+}
+
+model DeekshaRecord {
+  id          String        @id @default(uuid()) @db.Uuid
+  userId      String        @db.Uuid
+  /// 1 for the first Deeksha the Swami records here. Counts from the app only.
+  sequence    Int
+  /// Title the Swami or the reviewed title list gives. Free text, never invented by the server.
+  title       String        @default("")
+  status      DeekshaStatus @default(ACTIVE)
+  startDate   DateTime      @db.Date
+  yatraDate   DateTime?     @db.Date
+  endDate     DateTime?     @db.Date
+  notes       String        @default("")
+  createdAt   DateTime      @default(now())
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  guruTags    DeekshaGuruTag[]
+
+  @@unique([userId, sequence])
+  @@index([userId, status])
+}
+
+/// A Guruswami label on one Deeksha. A tag is only a label. It grants no access to any data.
+model DeekshaGuruTag {
+  id         String        @id @default(uuid()) @db.Uuid
+  deekshaId  String        @db.Uuid
+  /// Set when the tagged Guruswami is a verified user. Null when the Guruswami is not on the app.
+  guruUserId String?       @db.Uuid
+  guruName   String
+  fromDate   DateTime      @db.Date
+  toDate     DateTime?     @db.Date
+  createdAt  DateTime      @default(now())
+  deeksha    DeekshaRecord @relation(fields: [deekshaId], references: [id], onDelete: Cascade)
+
+  @@index([deekshaId])
+}
+
+model GuruApplication {
+  id               String            @id @default(uuid()) @db.Uuid
+  userId           String            @unique @db.Uuid
+  status           ApplicationStatus @default(SUBMITTED)
+  fullName         String
+  location         String
+  deekshaCount     Int
+  pilgrimageCount  Int
+  firstPilgrimYear Int?
+  experience       String
+  /// Names and roles of people who can confirm the experience. No documents are stored.
+  referees         String            @default("")
+  reviewerId       String?           @db.Uuid
+  decisionNote     String            @default("")
+  submittedAt      DateTime          @default(now())
+  reviewedAt       DateTime?
+  updatedAt        DateTime          @updatedAt
+  user             User              @relation("Applicant", fields: [userId], references: [id], onDelete: Cascade)
+  reviewer         User?             @relation("Reviewer", fields: [reviewerId], references: [id])
+
+  @@index([status, submittedAt])
+}
+
+model GuruProfile {
+  userId           String   @id @db.Uuid
+  /// Public identifier such as AYY-7K29PX. It identifies a Guruswami and never authorises anything.
+  code             String   @unique
+  active           Boolean  @default(true)
+  intro            String   @default("")
+  location         String   @default("")
+  lat              Float?
+  lon              Float?
+  firstPilgrimYear Int?
+  pilgrimageCount  Int      @default(0)
+  showPilgrimages  Boolean  @default(true)
+  showMemberCount  Boolean  @default(false)
+  appearInNearby   Boolean  @default(false)
+  notifyPooja      Boolean  @default(true)
+  notifyNiyamam    Boolean  @default(true)
+  notifyDeeksha    Boolean  @default(true)
+  notifyRequest    Boolean  @default(true)
+  approvedAt       DateTime @default(now())
+  approvedById     String?  @db.Uuid
+  deactivatedNote  String   @default("")
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([active, appearInNearby])
+}
+
+/// A Swami and a Guruswami. The Swami chooses what to share with scope flags. All flags start off.
+model Association {
+  id             String            @id @default(uuid()) @db.Uuid
+  swamiId        String            @db.Uuid
+  guruId         String            @db.Uuid
+  status         AssociationStatus @default(PENDING)
+  via            AssociationVia
+  shareDeeksha   Boolean           @default(false)
+  sharePooja     Boolean           @default(false)
+  shareNiyamam   Boolean           @default(false)
+  shareIrumudi   Boolean           @default(false)
+  shareHistory   Boolean           @default(false)
+  createdAt      DateTime          @default(now())
+  decidedAt      DateTime?
+  endedAt        DateTime?
+  swami          User              @relation("AssocSwami", fields: [swamiId], references: [id], onDelete: Cascade)
+  guru           User              @relation("AssocGuru", fields: [guruId], references: [id], onDelete: Cascade)
+
+  @@index([swamiId, status])
+  @@index([guruId, status])
+}
+
+model PoojaDay {
+  userId String   @db.Uuid
+  day    DateTime @db.Date
+  doneAt DateTime @default(now())
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, day])
+}
+
+model NiyamamDay {
+  userId String   @db.Uuid
+  day    DateTime @db.Date
+  done   Int
+  total  Int
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, day])
+}
+
+model Notification {
+  id          String           @id @default(uuid()) @db.Uuid
+  recipientId String           @db.Uuid
+  actorId     String?          @db.Uuid
+  type        NotificationType
+  /// Text shown to the recipient. Written by the server from the actor's display name.
+  text        String
+  createdAt   DateTime         @default(now())
+  readAt      DateTime?
+  recipient   User             @relation("NotifRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor       User?            @relation("NotifActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([recipientId, createdAt])
+}
+
+/// One shared Irumudi checklist per Guruswami. Swamis with an ACTIVE association can read it.
+model IrumudiList {
+  guruId    String        @id @db.Uuid
+  note      String        @default("")
+  updatedAt DateTime      @updatedAt
+  guru      User          @relation(fields: [guruId], references: [id], onDelete: Cascade)
+  items     IrumudiItem[]
+}
+
+model IrumudiItem {
+  id       String        @id @default(uuid()) @db.Uuid
+  guruId   String        @db.Uuid
+  position Int
+  text     String
+  list     IrumudiList   @relation(fields: [guruId], references: [guruId], onDelete: Cascade)
+  ticks    IrumudiTick[]
+
+  @@index([guruId, position])
+}
+
+model IrumudiTick {
+  userId String      @db.Uuid
+  itemId String      @db.Uuid
+  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  item   IrumudiItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@id([userId, itemId])
+}
+
+model ContentItem {
+  id             String          @id @default(uuid()) @db.Uuid
+  category       ContentCategory
+  status         ContentStatus   @default(DRAFT)
+  titleTe        String          @default("")
+  titleEn        String          @default("")
+  textTe         String          @default("")
+  textEn         String          @default("")
+  transliteration String         @default("")
+  meaningTe      String          @default("")
+  audioRef       String          @default("")
+  imageRef       String          @default("")
+  source         String          @default("")
+  /// Name of the person who reviewed the text. Required to approve.
+  reviewerName   String          @default("")
+  reviewedAt     DateTime?
+  publishFrom    DateTime        @db.Date
+  expireOn       DateTime?       @db.Date
+  /// Festival name that makes this item the pick on that festival's date.
+  festival       String          @default("")
+  /// A specific date on which this item is scheduled.
+  onDate         DateTime?       @db.Date
+  createdById    String?         @db.Uuid
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  createdBy      User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  favourites     Favourite[]
+  engagement     ContentEngagementDaily[]
+
+  @@index([category, status])
+}
+
+model Festival {
+  day  DateTime @id @db.Date
+  name String
+}
+
+model Favourite {
+  userId    String      @db.Uuid
+  contentId String      @db.Uuid
+  createdAt DateTime    @default(now())
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  content   ContentItem @relation(fields: [contentId], references: [id], onDelete: Cascade)
+
+  @@id([userId, contentId])
+}
+
+/// Daily counters per content item. No user id, so nothing can rank people.
+model ContentEngagementDaily {
+  contentId String         @db.Uuid
+  kind      EngagementKind
+  day       DateTime       @db.Date
+  count     Int            @default(0)
+  content   ContentItem    @relation(fields: [contentId], references: [id], onDelete: Cascade)
+
+  @@id([contentId, kind, day])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @db.Uuid
+  action     String
+  targetType String
+  targetId   String
+  note       String   @default("")
+  createdAt  DateTime @default(now())
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([targetType, targetId])
+  @@index([createdAt])
+}
+
+/// An event a Guruswami posts for the Swamis linked to them. The time is free text because Guruswamis
+/// describe it in their own words ("Sat 19 Dec, 6 PM").
+model CommunityEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  guruId    String   @db.Uuid
+  title     String
+  whenText  String   @default("")
+  venue     String   @default("")
+  createdAt DateTime @default(now())
+  guru      User     @relation(fields: [guruId], references: [id], onDelete: Cascade)
+
+  @@index([guruId, createdAt])
+}

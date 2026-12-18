@@ -3,7 +3,10 @@
 Usage: python3 scripts/build-html.py path/to/swamisaranam.html
 """
 import json, sys, pathlib
-src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from inject_api import inject
+# The API layer is always included. It stays switched off until the app is given a server address.
+src = inject(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 head = ('<!doctype html><html lang="te"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
         '<style>:root{color-scheme:dark}html,body{margin:0;background:#000;-webkit-text-size-adjust:100%}'

@@ -12,7 +12,12 @@ import { APP_HTML } from './src/html';
 // https://github.com/react-native-webview/react-native-webview
 const Web = WebView as unknown as React.ComponentType<Record<string, unknown> & { ref?: React.Ref<WebView> }>;
 
-const APP_ORIGIN = 'https://app.swamisaranam.example';
+// The server the app talks to. Set EXPO_PUBLIC_API_URL when you start or build the app, for example
+// EXPO_PUBLIC_API_URL=https://api.example.com. Leave it empty to run on the built-in sample data.
+// When it is set, the page is loaded with the server's own address as its origin, so no cross-origin
+// (CORS) setup is needed for the app itself.
+const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? '').replace(/\/$/, '');
+const APP_ORIGIN = API_URL || 'https://app.swamisaranam.example';
 
 function Shell() {
   const insets = useSafeAreaInsets();
@@ -33,6 +38,7 @@ function Shell() {
       <Web
         ref={ref}
         source={{ html: APP_HTML, baseUrl: APP_ORIGIN }}
+        injectedJavaScriptBeforeContentLoaded={`window.__SS_API__=${JSON.stringify(API_URL)};true;`}
         originWhitelist={['*']}
         javaScriptEnabled
         domStorageEnabled

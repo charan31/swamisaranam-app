@@ -30,3 +30,22 @@ The app shows the page in `src/html.ts`. To refresh it from a new prototype file
 - The "Demo scenario", "Own Deeksha" and "Content date" bar at the top is prototype tooling. Remove it before a public release.
 - This is a first version that wraps the prototype. Apple's review can reject apps that are only a web page, so before an App Store release the main screens should be rebuilt as native screens. The plan for that is in the planning document.
 - No religious text in the app has been reviewed. Do not publish before a reviewer approves it.
+
+
+## Connect the app to the backend
+
+The app runs on built-in sample data until you give it a server address.
+
+```bash
+cp .env.example .env     # set EXPO_PUBLIC_API_URL
+npx expo start --ios     # or --android
+```
+
+- iOS simulator: `http://localhost:3000`. Android emulator: `http://10.0.2.2:3000`. Production needs `https`.
+- With a server set, the app asks for a mobile number and code, then every action goes to the API. The demo scenario bar
+  is hidden. The sign-in code is shown on screen only while the server is in development mode.
+- The API layer is `prototype/api-layer.js`. After changing it or the prototype, run
+  `python3 scripts/build-html.py prototype/swamisaranam.html` to refresh `src/html.ts`.
+- Server setup, rules and endpoints are in `backend/README.md`.
+- Sign-in tokens are kept in the page's local storage for now. Moving them to the device keychain
+  (`expo-secure-store`) is a follow-up.
