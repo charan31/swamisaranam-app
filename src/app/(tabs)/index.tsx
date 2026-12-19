@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import { ApiError, api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { Card, Chip, ErrorText, H1, Screen, Sub } from '../../components/ui';
+import { Btn, Card, Chip, ErrorText, H1, Screen, Sub } from '../../components/ui';
 import { C, SP } from '../../lib/theme';
 
 type Item = { id: string; category: string; titleTe: string; titleEn: string; textTe: string; textEn: string; transliteration: string; meaningTe: string; source: string };
@@ -12,7 +12,7 @@ const ORDER = ['SARANAM', 'THOUGHT', 'STORY', 'TATTVAM', 'BHAJAN', 'TRIVIA'];
 const LABEL: Record<string, string> = { SARANAM: 'Today’s Saranam', THOUGHT: 'Thought', STORY: 'Story', TATTVAM: 'Tattvam', BHAJAN: 'Bhajan', TRIVIA: 'Trivia' };
 
 export default function Home() {
-  const { me } = useAuth();
+  const { me, signOut } = useAuth();
   const [data, setData] = useState<Today | null>(null);
   const [favs, setFavs] = useState<Set<string>>(new Set());
   const [err, setErr] = useState('');
@@ -63,6 +63,12 @@ export default function Home() {
       {items.map((it, i) => (
         <ContentCard key={it.id} item={it} hero={it.category === 'SARANAM'} te={te} saved={favs.has(it.id)} onSave={() => toggleFav(it.id)} first={i === 0} />
       ))}
+      <Card>
+        <Text style={styles.cat}>Account</Text>
+        <Text style={styles.title}>{me?.displayName}{me?.city ? ` · ${me.city}` : ''}</Text>
+        <Sub>{me?.phone}{me?.role && me.role !== 'SWAMI' ? ` · ${me.role === 'ADMIN' ? 'Administrator' : 'Guruswami'}` : ''}</Sub>
+        <Btn title="Sign out" kind="ghost" onPress={() => Alert.alert('Sign out?', 'You will need a new code to sign in again.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Sign out', style: 'destructive', onPress: () => signOut() }])} />
+      </Card>
     </Screen>
   );
 }
