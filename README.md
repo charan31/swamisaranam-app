@@ -1,51 +1,55 @@
 # SwamiSaranam app (iOS and Android)
 
-An Expo app that shows the SwamiSaranam prototype (Swami and Guruswami roles, Deeksha, Bhakti, Community, Toolkit) as an installable phone app. Everything in it is sample data. There is no backend yet.
+An Expo app for Ayyappa devotees. Sign-in, Home, Pooja and Deeksha are native screens. Community, Toolkit and
+Profile still run the earlier prototype page inside the app, until they are rebuilt natively.
 
-## Try it on your phone (about 5 minutes)
+The app needs the backend in `backend/`. Setup, rules and endpoints are in `backend/README.md`.
 
-1. Install Node 20 or newer on your computer.
-2. In this folder run `npm install`, then `npx expo start`.
-3. Install **Expo Go** on your phone and scan the QR code that appears. The phone and computer must be on the same Wi-Fi.
+## Run it
 
-On a Mac, press `i` for the iPhone simulator. With Android Studio installed, press `a` for the Android emulator.
+```bash
+cp .env.example .env     # set EXPO_PUBLIC_API_URL, for example http://localhost:3000
+npm install
+npx expo start --ios     # or --android, or scan the QR code with Expo Go
+```
+
+- iOS simulator: `http://localhost:3000`. Android emulator: `http://10.0.2.2:3000`. A real phone needs your
+  computer's address on the same Wi-Fi. Production needs `https`.
+- The sign-in code is shown on screen only while the server runs with `NODE_ENV=development` and `OTP_MODE=dev`.
+- Without `EXPO_PUBLIC_API_URL` the app shows a "Server not set" screen.
+
+## How it is built
+
+- **Routing:** Expo Router, files in `src/app`. `_layout.tsx` shows sign-in or the tabs depending on the session.
+- **Sign-in:** `src/lib/auth.tsx`. The access and refresh tokens are kept in the device keychain or keystore
+  (`expo-secure-store`). The refresh token rotates, so `src/lib/api.ts` runs one refresh at a time.
+- **Native screens:** `src/app/sign-in.tsx`, `src/app/(tabs)/index.tsx` (Home), `pooja.tsx`, `deeksha.tsx`.
+- **Prototype screens:** `src/components/ProtoWebView.tsx` shows `src/html.ts` for Community, Toolkit, Profile and
+  the pooja steps. The native app owns the session. The page gets a short-lived access token only, and asks the app
+  for a new one through a message when it expires. It never sees the refresh token.
+- **Refreshing the prototype page:** after changing `prototype/swamisaranam.html` or `prototype/api-layer.js` run
+  `python3 scripts/build-html.py prototype/swamisaranam.html`.
 
 ## Make installable builds
 
 You need a free Expo account (`npm install -g eas-cli`, then `eas login`).
 
-- **Android test file (.apk), no Google account needed:** `eas build -p android --profile preview`. Download the file and open it on an Android phone.
+- **Android test file (.apk), no Google account needed:** `eas build -p android --profile preview`.
 - **Android Play Store file (.aab):** `eas build -p android --profile production`. Needs a Google Play developer account.
-- **iPhone:** `eas build -p ios --profile production`. Needs an Apple Developer account (paid). Use `eas submit -p ios` to send it to TestFlight.
+- **iPhone:** `eas build -p ios --profile production`. Needs an Apple Developer account (paid). Then `eas submit -p ios`.
 
-Before any store build, change the app id in `app.json` (`com.swamisaranam.app` is a placeholder) and the `APP_ORIGIN` placeholder in `App.tsx`.
+The app id in `app.json` is `com.swamisaranam.app`. Change it before the first store build if you want another one.
+Set `EXPO_PUBLIC_API_URL` to your real `https` server in the EAS build profile.
 
-## Updating the screens
+## Known gaps
 
-The app shows the page in `src/html.ts`. To refresh it from a new prototype file: `python3 scripts/build-html.py path/to/swamisaranam.html`.
-
-## Things to know
-
-- The screens load web fonts and the QR library from the internet, so the first launch needs a connection.
-- The "Demo scenario", "Own Deeksha" and "Content date" bar at the top is prototype tooling. Remove it before a public release.
-- This is a first version that wraps the prototype. Apple's review can reject apps that are only a web page, so before an App Store release the main screens should be rebuilt as native screens. The plan for that is in the planning document.
+- Community, Toolkit and Profile are still the prototype page. Apple can reject apps that look like a web page,
+  so rebuild them natively before an App Store release.
+- The pooja steps text is in the prototype page and is sample text. Native pooja steps need reviewed content in
+  the database first.
+- Niyamalu names are kept on the phone for each Deeksha. Only the done and total counts go to the server.
+- Audio for content items is not played yet.
+- The prototype page loads web fonts and the QR library from the internet.
 - No religious text in the app has been reviewed. Do not publish before a reviewer approves it.
-
-
-## Connect the app to the backend
-
-The app runs on built-in sample data until you give it a server address.
-
-```bash
-cp .env.example .env     # set EXPO_PUBLIC_API_URL
-npx expo start --ios     # or --android
-```
-
-- iOS simulator: `http://localhost:3000`. Android emulator: `http://10.0.2.2:3000`. Production needs `https`.
-- With a server set, the app asks for a mobile number and code, then every action goes to the API. The demo scenario bar
-  is hidden. The sign-in code is shown on screen only while the server is in development mode.
-- The API layer is `prototype/api-layer.js`. After changing it or the prototype, run
-  `python3 scripts/build-html.py prototype/swamisaranam.html` to refresh `src/html.ts`.
-- Server setup, rules and endpoints are in `backend/README.md`.
-- Sign-in tokens are kept in the page's local storage for now. Moving them to the device keychain
-  (`expo-secure-store`) is a follow-up.
+- Nothing here has been run on a phone or simulator. It was typechecked, bundled for iOS and Android, and its
+  sign-in and WebView logic were tested against the real backend.

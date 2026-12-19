@@ -11,6 +11,9 @@ const API={
  base:String(window.__SS_API__||'').replace(/\/$/,''),
  tok:null,ref:null,ready:false,booting:false,me:null,picks:{},loading:{},ids:{mem:{},req:{},irum:{}},keep:{},notifs:[],si:{step:'phone',phone:'',err:'',dev:'',busy:false},
  get on(){return !!this.base},
+ // Inside the native app the app owns the session. This page only gets a short-lived access token and asks the app for a new one.
+ get native(){return !!window.__SS_NATIVE__},
+ post(o){try{window.ReactNativeWebView.postMessage(JSON.stringify(o))}catch(e){}},
  // Tokens live in this WebView's storage. Moving them to the device keychain is on the follow-up list.
  store(k,v){try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}},
  load(k){try{return localStorage.getItem(k)}catch(e){return null}},
@@ -22,10 +25,11 @@ const API={
   if(!r.ok){const msg=j&&j.message;const e=new Error(Array.isArray(msg)?msg.join('. '):msg||('Something went wrong ('+r.status+').'));e.status=r.status;throw e}
   return j},
  async refresh(){
+  if(this.native)return new Promise(res=>{window.__ssTokRes=res;this.post({t:'refresh'});setTimeout(()=>res(false),12000)});
   try{const r=await fetch(this.base+'/v1/auth/refresh',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({refreshToken:this.ref})});
    if(!r.ok)throw 0;const j=await r.json();this.setTok(j.accessToken,j.refreshToken);return true}catch(e){this.signOut(true);return false}},
  setTok(a,r){this.tok=a;this.ref=r;this.store('ss_at',a);this.store('ss_rt',r)},
- signOut(quiet){const rt=this.ref;if(rt&&!quiet)fetch(this.base+'/v1/auth/logout',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({refreshToken:rt})}).catch(()=>{});
+ signOut(quiet){if(this.native){this.post({t:'signout',quiet:!!quiet});return}const rt=this.ref;if(rt&&!quiet)fetch(this.base+'/v1/auth/logout',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({refreshToken:rt})}).catch(()=>{});
   this.tok=this.ref=null;this.ready=false;this.me=null;this.store('ss_at',null);this.store('ss_rt',null);this.store('ss',null);this.store('ss_nia',null);
   location.reload()},
  fail(e){if(e&&e.status===401){this.signOut(true);return}alertBox(e&&e.message||'Something went wrong.')},
@@ -44,7 +48,7 @@ const API={
   try{this.keep=JSON.parse(this.load('ss_nia')||'{}')}catch(e){this.keep={}}
   if(!this.tok){render();return}
   this.booting=true;render();
-  try{await this.pull();this.ready=true}catch(e){if(e.status!==401)this.si.err='Could not reach the server. Check your connection.'}
+  try{await this.pull();this.ready=true;if(window.__SS_TAB&&tabs().includes(window.__SS_TAB)){S.tab=window.__SS_TAB;if(S.tab==='bhakti')S.bt='pooja'}}catch(e){if(e.status!==401)this.si.err='Could not reach the server. Check your connection.'}
   this.booting=false;render()},
 
  // ---------- server to screens ----------
@@ -285,3 +289,7 @@ apiCap('click','#cback',()=>API.run(async()=>{const c=CT.find(x=>x.id===S.ci);if
 
 // Account card on the Profile screen
 {const _vp=V.profile;V.profile=function(){const h=_vp.apply(this,arguments);return API.on&&API.ready&&!S.sub?h.replace('</h1>','</h1>'+API.acct()):h}}
+
+// Hooks the native app calls through the WebView.
+window.__ssTok=function(a){if(a){API.tok=a;API.store('ss_at',a)}if(window.__ssTokRes){window.__ssTokRes(!!a);window.__ssTokRes=null}};
+window.__ssSync=function(){if(API.on&&API.ready&&!API.booting)API.pull().then(()=>render()).catch(()=>{})};
