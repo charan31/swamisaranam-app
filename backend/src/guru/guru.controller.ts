@@ -5,6 +5,7 @@ import { PrismaService } from '../prisma.service';
 import { AuthUser, CurrentUser, Roles } from '../common/auth';
 import { APP_CONFIG, AppConfig } from '../common/config';
 import { daysBetween, fromDate, todayIST, toDate } from '../common/dates';
+import { EventDto, eventData, eventInclude, eventOrder, shapeEvent, shapeEvents, upcoming } from '../common/events';
 
 class ApplyDto {
   @IsString() @MinLength(2) @MaxLength(80) fullName: string;
@@ -26,11 +27,8 @@ class ProfileDto {
   @IsOptional() @IsBoolean() notifyNiyamam?: boolean;
   @IsOptional() @IsBoolean() notifyDeeksha?: boolean;
   @IsOptional() @IsBoolean() notifyRequest?: boolean;
-}
-class EventDto {
-  @IsString() @MinLength(2) @MaxLength(80) title: string;
-  @IsOptional() @IsString() @MaxLength(60) when?: string;
-  @IsOptional() @IsString() @MaxLength(100) venue?: string;
+  /** Approve join requests automatically. Requests already waiting stay for the Guruswami to decide. */
+  @IsOptional() @IsBoolean() autoApprove?: boolean;
 }
 class IrumudiDto {
   @IsOptional() @IsString() @MaxLength(300) note?: string;
@@ -88,7 +86,7 @@ export class GuruController {
 
   private async guruCard(id: string) {
     const g = await this.prisma.guruProfile.findUniqueOrThrow({ where: { userId: id } });
-    return { code: g.code, active: g.active, intro: g.intro, location: g.location, showPilgrimages: g.showPilgrimages, showMemberCount: g.showMemberCount, appearInNearby: g.appearInNearby, notify: { pooja: g.notifyPooja, niyamam: g.notifyNiyamam, deeksha: g.notifyDeeksha, request: g.notifyRequest } };
+    return { code: g.code, active: g.active, intro: g.intro, location: g.location, showPilgrimages: g.showPilgrimages, showMemberCount: g.showMemberCount, appearInNearby: g.appearInNearby, autoApprove: g.autoApprove, notify: { pooja: g.notifyPooja, niyamam: g.notifyNiyamam, deeksha: g.notifyDeeksha, request: g.notifyRequest } };
   }
 
   // ---------- associations (Guruswami side) ----------
@@ -142,7 +140,7 @@ export class GuruController {
   @Get('associations/:id/summary') @Roles('GURUSWAMI')
   async summary(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
     const a = await this.prisma.association.findFirst({ where: { id, guruId: cu.id, status: 'ACTIVE' }, include: { swami: { select: { id: true, displayName: true, city: true, priorDeekshas: true } } } });
-    if (!a) throw new NotFoundException('Not found.');
+    if (!a) throw new NotFoundException('This is no longer available.');
     const today = todayIST();
     const day = toDate(today);
     const out: Record<string, unknown> = { id: a.id, swami: { name: a.swami.displayName || 'Swami', city: a.swami.city } };
@@ -231,21 +229,31 @@ export class GuruController {
 
   @Get('events') @Roles('GURUSWAMI')
   async myEvents(@CurrentUser() cu: AuthUser) {
-    const rows = await this.prisma.communityEvent.findMany({ where: { guruId: cu.id }, orderBy: { createdAt: 'desc' }, take: 50 });
-    return rows.map((e) => ({ id: e.id, title: e.title, when: e.whenText, venue: e.venue }));
+    // Events whose date has passed are not listed anywhere.
+    const rows = await this.prisma.communityEvent.findMany({ where: { AND: [{ authorId: cu.id, scope: 'GROUP' }, upcoming()] }, orderBy: eventOrder, take: 50, include: eventInclude });
+    return shapeEvents(this.prisma, rows, cu);
   }
 
   @Post('events') @Roles('GURUSWAMI')
   async addEvent(@CurrentUser() cu: AuthUser, @Body() b: EventDto) {
-    if ((await this.prisma.communityEvent.count({ where: { guruId: cu.id } })) >= 20) throw new BadRequestException('You can keep up to 20 events. Remove an old one first.');
-    const e = await this.prisma.communityEvent.create({ data: { guruId: cu.id, title: b.title.trim(), whenText: b.when?.trim() ?? '', venue: b.venue?.trim() ?? '' } });
-    return { id: e.id, title: e.title, when: e.whenText, venue: e.venue };
+    // Only upcoming events count: past ones are hidden and cannot be removed from the app.
+    if ((await this.prisma.communityEvent.count({ where: { AND: [{ authorId: cu.id, scope: 'GROUP' }, upcoming()] } })) >= 20) throw new BadRequestException('You can keep up to 20 events. Remove an old one first.');
+    const e = await this.prisma.communityEvent.create({ data: { authorId: cu.id, scope: 'GROUP', ...(await eventData(this.prisma, b)) }, include: eventInclude });
+    return shapeEvent(e);
+  }
+
+  /** Changes one of the Guruswami's own events. Every field is replaced, as on the form. */
+  @Patch('events/:id') @Roles('GURUSWAMI')
+  async editEvent(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() b: EventDto) {
+    const r = await this.prisma.communityEvent.updateMany({ where: { id, authorId: cu.id, scope: 'GROUP' }, data: await eventData(this.prisma, b) });
+    if (!r.count) throw new NotFoundException('Event not found.');
+    return shapeEvent(await this.prisma.communityEvent.findUniqueOrThrow({ where: { id }, include: eventInclude }));
   }
 
   @Delete('events/:id') @Roles('GURUSWAMI') @HttpCode(200)
   async removeEvent(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
-    const r = await this.prisma.communityEvent.deleteMany({ where: { id, guruId: cu.id } });
-    if (!r.count) throw new NotFoundException('Not found.');
+    const r = await this.prisma.communityEvent.deleteMany({ where: { id, authorId: cu.id, scope: 'GROUP' } });
+    if (!r.count) throw new NotFoundException('This is no longer available.');
     return { id };
   }
 }

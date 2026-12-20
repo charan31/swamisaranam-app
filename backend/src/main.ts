@@ -11,6 +11,6 @@ async function bootstrap() {
   configureApp(app);
   const port = Number(process.env.PORT ?? 3000);
   await app.listen(port, '0.0.0.0');
-  console.log(`SwamiSaranam API listening on :${port}/v1`);
+  console.log(`Swamy Connect API listening on :${port}/v1`);
 }
 bootstrap();

@@ -40,7 +40,7 @@ export class AuthGuard implements CanActivate {
     req.user = { id: u.id, role: u.role, displayName: u.displayName } satisfies AuthUser;
 
     const roles = this.reflector.getAllAndOverride<Role[]>('roles', [ctx.getHandler(), ctx.getClass()]);
-    if (roles && !roles.includes(u.role)) throw new ForbiddenException('Not allowed for your role.');
+    if (roles && !roles.includes(u.role)) throw new ForbiddenException('You do not have access to this.');
     return true;
   }
 }

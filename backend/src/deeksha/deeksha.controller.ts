@@ -1,17 +1,37 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
-import { IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateIf } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { PrismaService } from '../prisma.service';
 import { AuthUser, CurrentUser } from '../common/auth';
-import { addDays, daysBetween, fromDate, isDay, todayIST, toDate } from '../common/dates';
+import { daysBetween, fromDate, isDay, todayIST, toDate } from '../common/dates';
 import { NotifyService } from '../common/notify.service';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Starting list for a new Deeksha. These are editable sample practices, not reviewed religious content. */
+export const DEFAULT_NIYAMALU = ['Dawn bath and pooja', 'Black dress', 'Evening bhajan', 'Sattvic food only', 'No footwear'];
+
+/** Trims, drops blanks and repeats (ignoring case), and keeps the order. */
+function cleanList(items: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    const t = raw.trim().replace(/\s+/g, ' ');
+    const k = t.toLowerCase();
+    if (t && !seen.has(k)) {
+      seen.add(k);
+      out.push(t);
+    }
+  }
+  return out;
+}
 
 class StartDto {
   @IsOptional() @Matches(DAY) startDate?: string;
   @IsOptional() @Matches(DAY) yatraDate?: string;
   @IsOptional() @IsString() @MaxLength(60) title?: string;
   @IsOptional() @IsString() @MaxLength(500) notes?: string;
+  /** The Swami's practices for this Deeksha. Leave out for the starting list. */
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) @MaxLength(80, { each: true }) niyamalu?: string[];
 }
 class PatchDto {
   @IsOptional() @Matches(DAY) yatraDate?: string;
@@ -22,15 +42,21 @@ class CompleteDto {
   @IsOptional() @Matches(DAY) endDate?: string;
 }
 class TagDto {
-  /** Code of a verified Guruswami on SwamiSaranam. Leave out for a Guruswami who is not on the app. */
+  /** Code of a verified Guruswami on Swamy Connect. Leave out for a Guruswami who is not on the app. */
   @IsOptional() @IsString() @MaxLength(20) guruCode?: string;
   @ValidateIf((o) => !o.guruCode) @IsString() @MaxLength(80) guruName?: string;
   @IsOptional() @Matches(DAY) fromDate?: string;
 }
 class PoojaDto {}
 class NiyamamDto {
-  @IsInt() @Min(0) @Max(50) done: number;
-  @IsInt() @Min(1) @Max(50) total: number;
+  /** Names of the practices ticked today. The server works out the counts. */
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) @MaxLength(80, { each: true }) doneItems?: string[];
+  /** Counts only. Kept for older clients that have no list. */
+  @IsOptional() @IsInt() @Min(0) @Max(50) done?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(50) total?: number;
+}
+class NiyamaluDto {
+  @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) @MaxLength(80, { each: true }) items: string[];
 }
 
 @Controller()
@@ -55,6 +81,7 @@ export class DeekshaController {
       yatraDate: fromDate(r.yatraDate),
       endDate: fromDate(r.endDate),
       notes: r.notes,
+      niyamalu: r.niyamalu,
       dayNumber: r.status === 'ACTIVE' ? Math.max(1, daysBetween(fromDate(r.startDate)!, today) + 1) : null,
       guruTags: r.guruTags.map((t) => ({ id: t.id, name: t.guruName, code: t.guruUserId ? codes.get(t.guruUserId) ?? null : null, from: fromDate(t.fromDate), to: fromDate(t.toDate) })),
     });
@@ -75,10 +102,12 @@ export class DeekshaController {
     if (b.yatraDate && (!isDay(b.yatraDate) || b.yatraDate < startDate)) throw new BadRequestException('Yatra date must be on or after the start date.');
     const last = await this.prisma.deekshaRecord.findFirst({ where: { userId: cu.id }, orderBy: { sequence: 'desc' } });
     if (last?.status === 'ACTIVE') throw new ConflictException('You already have an active Deeksha.');
+    const chosen = b.niyamalu ? cleanList(b.niyamalu) : [];
+    if (chosen.length === 0) chosen.push(...DEFAULT_NIYAMALU);
     const prior = (await this.prisma.user.findUniqueOrThrow({ where: { id: cu.id }, select: { priorDeekshas: true } })).priorDeekshas;
     try {
       const rec = await this.prisma.deekshaRecord.create({
-        data: { userId: cu.id, sequence: (last?.sequence ?? 0) + 1, title: b.title ?? '', startDate: toDate(startDate), yatraDate: b.yatraDate ? toDate(b.yatraDate) : null, notes: b.notes ?? '' },
+        data: { userId: cu.id, sequence: (last?.sequence ?? 0) + 1, title: b.title ?? '', startDate: toDate(startDate), yatraDate: b.yatraDate ? toDate(b.yatraDate) : null, notes: b.notes ?? '', niyamalu: chosen },
       });
       await this.notify.toGurus(cu.id, 'DEEKSHA_STARTED', (n) => `${n} started Deeksha ${prior + rec.sequence}`);
     } catch (e: any) {
@@ -170,14 +199,63 @@ export class DeekshaController {
     return { day, done: true };
   }
 
+  /** Replaces the list of practices on the active Deeksha. Today's ticks keep only the practices still in the list. */
+  @Put('deeksha/:id/niyamalu')
+  async setNiyamalu(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() b: NiyamaluDto) {
+    const r = await this.own(cu.id, id);
+    if (r.status !== 'ACTIVE') throw new ConflictException('Only your current Deeksha can be edited.');
+    const items = cleanList(b.items);
+    if (items.length === 0) throw new BadRequestException('Keep at least one practice.');
+    const day = toDate(todayIST());
+    await this.prisma.$transaction(async (tx) => {
+      await tx.deekshaRecord.update({ where: { id }, data: { niyamalu: items } });
+      const today = await tx.niyamamDay.findUnique({ where: { userId_day: { userId: cu.id, day } } });
+      if (today) {
+        const keep = today.doneItems.filter((x) => items.includes(x));
+        await tx.niyamamDay.update({ where: { userId_day: { userId: cu.id, day } }, data: { doneItems: keep, done: keep.length, total: items.length } });
+      }
+    });
+    return this.view(cu.id);
+  }
+
+  @Get('niyamam/today')
+  async niyamamToday(@CurrentUser() cu: AuthUser) {
+    const day = toDate(todayIST());
+    const [a, row] = await Promise.all([
+      this.prisma.deekshaRecord.findFirst({ where: { userId: cu.id, status: 'ACTIVE' }, select: { niyamalu: true } }),
+      this.prisma.niyamamDay.findUnique({ where: { userId_day: { userId: cu.id, day } } }),
+    ]);
+    const items = a?.niyamalu ?? [];
+    const doneItems = (row?.doneItems ?? []).filter((x) => items.includes(x));
+    return { day: fromDate(day), total: items.length, done: doneItems.length, doneItems };
+  }
+
   @Put('niyamam/today')
   async niyamam(@CurrentUser() cu: AuthUser, @Body() b: NiyamamDto) {
-    if (b.done > b.total) throw new BadRequestException('Done cannot be more than the total.');
     const day = toDate(todayIST());
+    let done: number, total: number, doneItems: string[] | undefined;
+    if (b.doneItems) {
+      const a = await this.prisma.deekshaRecord.findFirst({ where: { userId: cu.id, status: 'ACTIVE' }, select: { niyamalu: true } });
+      if (!a) throw new ConflictException('Start a Deeksha first.');
+      doneItems = cleanList(b.doneItems);
+      if (doneItems.some((x) => !a.niyamalu.includes(x))) throw new BadRequestException('One of those practices is not in your list.');
+      done = doneItems.length;
+      total = a.niyamalu.length;
+    } else {
+      if (b.done == null || b.total == null) throw new BadRequestException('Please check the details and try again.');
+      if (b.done > b.total) throw new BadRequestException('Done cannot be more than the total.');
+      done = b.done;
+      total = b.total;
+    }
     const before = await this.prisma.niyamamDay.findUnique({ where: { userId_day: { userId: cu.id, day } } });
-    await this.prisma.niyamamDay.upsert({ where: { userId_day: { userId: cu.id, day } }, create: { userId: cu.id, day, done: b.done, total: b.total }, update: { done: b.done, total: b.total } });
+    const items = doneItems ?? before?.doneItems ?? [];
+    await this.prisma.niyamamDay.upsert({
+      where: { userId_day: { userId: cu.id, day } },
+      create: { userId: cu.id, day, done, total, doneItems: items },
+      update: { done, total, ...(doneItems ? { doneItems } : {}) },
+    });
     const wasComplete = !!before && before.done >= before.total;
-    if (b.done === b.total && !wasComplete) await this.notify.toGurus(cu.id, 'NIYAMAM_DONE', (n) => `${n} finished all ${b.total} Niyamalu today`);
-    return { day: fromDate(day), done: b.done, total: b.total };
+    if (done === total && !wasComplete) await this.notify.toGurus(cu.id, 'NIYAMAM_DONE', (n) => `${n} finished all ${total} Niyamalu today`);
+    return { day: fromDate(day), done, total, doneItems: items };
   }
 }

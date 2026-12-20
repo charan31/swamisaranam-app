@@ -78,6 +78,12 @@ enum ContentStatus {
   WITHDRAWN
 }
 
+/// Who can see an event. GROUP: the Swamis with an ACTIVE link to the Guruswami who posted it. ALL: everyone.
+enum EventScope {
+  GROUP
+  ALL
+}
+
 enum EngagementKind {
   LISTEN
   READ
@@ -91,8 +97,11 @@ model User {
   role            Role          @default(SWAMI)
   status          AccountStatus @default(ACTIVE)
   displayName     String        @default("")
-  language        String        @default("te")
+  language        String        @default("en")
   city            String        @default("")
+  /// The city picked from the suggestions, with its map point. Used to show events and Guruswamis nearby.
+  placeId         String?       @db.Uuid
+  place           Place?        @relation(fields: [placeId], references: [id], onDelete: SetNull)
   /// Deekshas the Swami reports from before using the app. Optional.
   priorDeekshas   Int           @default(0)
   createdAt       DateTime      @default(now())
@@ -113,8 +122,11 @@ model User {
   irumudiList         IrumudiList?
   ticks               IrumudiTick[]
   events              CommunityEvent[]
+  eventResponses      EventResponse[]
   auditLogs           AuditLog[]
   contentCreated      ContentItem[]
+
+  @@index([placeId])
 }
 
 model OtpChallenge {
@@ -148,6 +160,10 @@ model Place {
   state    String @default("")
   lat      Float
   lon      Float
+  /// Set for places added from Google Maps suggestions, so the same city is stored once.
+  googleId String? @unique
+  users    User[]
+  events   CommunityEvent[]
 
   @@unique([name, state])
   @@index([name])
@@ -165,6 +181,8 @@ model DeekshaRecord {
   yatraDate   DateTime?     @db.Date
   endDate     DateTime?     @db.Date
   notes       String        @default("")
+  /// The Swami's own list of daily practices (Niyamalu) for this Deeksha. Names only. A Guruswami never sees them.
+  niyamalu    String[]      @default([])
   createdAt   DateTime      @default(now())
   user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   guruTags    DeekshaGuruTag[]
@@ -229,6 +247,8 @@ model GuruProfile {
   notifyNiyamam    Boolean  @default(true)
   notifyDeeksha    Boolean  @default(true)
   notifyRequest    Boolean  @default(true)
+  /// Join requests become ACTIVE links at once, without the Guruswami accepting each one. Off by default.
+  autoApprove      Boolean  @default(false)
   approvedAt       DateTime @default(now())
   approvedById     String?  @db.Uuid
   deactivatedNote  String   @default("")
@@ -237,18 +257,18 @@ model GuruProfile {
   @@index([active, appearInNearby])
 }
 
-/// A Swami and a Guruswami. The Swami chooses what to share with scope flags. All flags start off.
+/// A Swami and a Guruswami. The Swami chooses what to share with scope flags. All flags start on; the Swami can opt out.
 model Association {
   id             String            @id @default(uuid()) @db.Uuid
   swamiId        String            @db.Uuid
   guruId         String            @db.Uuid
   status         AssociationStatus @default(PENDING)
   via            AssociationVia
-  shareDeeksha   Boolean           @default(false)
-  sharePooja     Boolean           @default(false)
-  shareNiyamam   Boolean           @default(false)
-  shareIrumudi   Boolean           @default(false)
-  shareHistory   Boolean           @default(false)
+  shareDeeksha   Boolean           @default(true)
+  sharePooja     Boolean           @default(true)
+  shareNiyamam   Boolean           @default(true)
+  shareIrumudi   Boolean           @default(true)
+  shareHistory   Boolean           @default(true)
   createdAt      DateTime          @default(now())
   decidedAt      DateTime?
   endedAt        DateTime?
@@ -273,6 +293,8 @@ model NiyamamDay {
   day    DateTime @db.Date
   done   Int
   total  Int
+  /// Which of the Swami's practices were ticked that day. Only the counts above are shared with a Guruswami.
+  doneItems String[] @default([])
   user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([userId, day])
@@ -354,9 +376,13 @@ model ContentItem {
   @@index([category, status])
 }
 
+/// A date in the Sabarimala Ayyappa temple calendar, set by an administrator. The English name also ties
+/// festival content to the day. The next few dates show on Home.
 model Festival {
-  day  DateTime @id @db.Date
-  name String
+  day    DateTime @id @db.Date
+  name   String
+  /// Telugu name shown when the person chose Telugu. Empty falls back to the English name.
+  nameTe String   @default("")
 }
 
 model Favourite {
@@ -394,16 +420,42 @@ model AuditLog {
   @@index([createdAt])
 }
 
-/// An event a Guruswami posts for the Swamis linked to them. The time is free text because Guruswamis
-/// describe it in their own words ("Sat 19 Dec, 6 PM").
+/// An event in Community and on Home. A Guruswami posts GROUP events for the Swamis linked to them; an
+/// administrator posts ALL events that everyone sees. Lists show upcoming events, soonest first.
 model CommunityEvent {
-  id        String   @id @default(uuid()) @db.Uuid
-  guruId    String   @db.Uuid
+  id        String     @id @default(uuid()) @db.Uuid
+  authorId  String     @db.Uuid
+  scope     EventScope @default(GROUP)
   title     String
-  whenText  String   @default("")
-  venue     String   @default("")
-  createdAt DateTime @default(now())
-  guru      User     @relation(fields: [guruId], references: [id], onDelete: Cascade)
+  /// When it starts. Null means the date is still to be confirmed; such events are listed after dated ones.
+  startsAt  DateTime?
+  /// The date is known but not the time.
+  allDay    Boolean    @default(false)
+  /// Free-text time from older clients, shown only when startsAt is empty.
+  whenText  String     @default("")
+  venue     String     @default("")
+  /// The city or area it happens in, from the same suggestions as a profile's city. Used to show events nearby.
+  placeId   String?    @db.Uuid
+  place     Place?     @relation(fields: [placeId], references: [id], onDelete: SetNull)
+  createdAt DateTime   @default(now())
+  author    User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  responses EventResponse[]
 
-  @@index([guruId, createdAt])
+  @@index([authorId, createdAt])
+  @@index([scope, startsAt])
+}
+
+/// One person's answer to an event: interested or not. Kept so each person counts once and can change their answer.
+/// Everyone sees the counts; no screen or endpoint shows who answered. Deleted with the event.
+model EventResponse {
+  eventId    String         @db.Uuid
+  userId     String         @db.Uuid
+  interested Boolean
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+  event      CommunityEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, userId])
+  @@index([userId])
 }

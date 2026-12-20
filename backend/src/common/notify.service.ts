@@ -33,12 +33,13 @@ export class NotifyService {
     await this.prisma.notification.createMany({ data: links.map((l) => ({ recipientId: l.guruId, actorId: swamiId, type: kind, text: text(name) })) });
   }
 
-  async joinRequest(swamiId: string, guruId: string) {
+  /** Tells the Guruswami about a request, or about a Swami who joined at once because auto approval is on. */
+  async joinRequest(swamiId: string, guruId: string, joined = false) {
     const [swami, gp] = await Promise.all([
       this.prisma.user.findUnique({ where: { id: swamiId }, select: { displayName: true } }),
       this.prisma.guruProfile.findUnique({ where: { userId: guruId }, select: { notifyRequest: true, active: true } }),
     ]);
     if (!gp?.active || !gp.notifyRequest) return;
-    await this.prisma.notification.create({ data: { recipientId: guruId, actorId: swamiId, type: 'JOIN_REQUEST', text: `${swami?.displayName?.trim() || 'A Swami'} asked to join you` } });
+    await this.prisma.notification.create({ data: { recipientId: guruId, actorId: swamiId, type: 'JOIN_REQUEST', text: `${swami?.displayName?.trim() || 'A Swami'} ${joined ? 'joined you (approved automatically)' : 'asked to join you'}` } });
   }
 }

@@ -1,4 +1,4 @@
-// Same palette as the prototype: black ground, saffron and gold accents.
+// Black ground, saffron and gold accents.
 export const C = {
   bg: '#000000',
   card: '#121212',
