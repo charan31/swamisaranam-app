@@ -1,16 +1,15 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
-import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma.service';
+import { NotifyService } from '../common/notify.service';
+import { freeGuruCode } from '../common/guru-code';
 import { AuthUser, CurrentUser, Roles } from '../common/auth';
 import { fromDate, isDay, addDays, todayIST, toDate } from '../common/dates';
 import { CATEGORIES, ContentService } from '../content/content.service';
+import { EventDto, eventData, eventInclude, eventOrder, shapeEvent, shapeEvents, upcoming } from '../common/events';
 import { ContentCategory, ContentStatus, Prisma } from '../generated/prisma/client';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-// No 0, O, 1, I or L, so a code read aloud or typed from a photo is hard to get wrong.
-const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const newCode = () => 'AYY-' + Array.from({ length: 6 }, () => ALPHABET[randomInt(ALPHABET.length)]).join('');
 
 class DecisionDto {
   @IsIn(['APPROVE', 'REJECT', 'MORE_INFO']) decision: 'APPROVE' | 'REJECT' | 'MORE_INFO';
@@ -58,12 +57,13 @@ class ApproveDto {
 }
 class FestivalDto {
   @IsString() @MinLength(2) @MaxLength(80) name: string;
+  @IsOptional() @IsString() @MaxLength(80) nameTe?: string;
 }
 
 @Roles('ADMIN')
 @Controller('admin')
 export class AdminController {
-  constructor(private prisma: PrismaService, private content: ContentService) {}
+  constructor(private prisma: PrismaService, private content: ContentService, private notify: NotifyService) {}
 
   // ---------- Guruswami applications ----------
 
@@ -98,13 +98,15 @@ export class AdminController {
       return { id, status: b.decision === 'REJECT' ? 'REJECTED' : 'MORE_INFO' };
     }
     for (let i = 0; i < 5; i++) {
+      // Picked from the free numbers; two approvals at the same moment could still pick the same one, so retry.
+      const code = await freeGuruCode(this.prisma);
       try {
         await this.prisma.$transaction([
           this.prisma.guruApplication.update({ where: { id }, data: { status: 'APPROVED', decisionNote: (b.note ?? '').trim(), reviewerId: cu.id, reviewedAt: now } }),
           this.prisma.user.update({ where: { id: a.userId }, data: { role: 'GURUSWAMI', displayName: a.fullName } }),
           this.prisma.guruProfile.upsert({
             where: { userId: a.userId },
-            create: { userId: a.userId, code: newCode(), location: a.location, pilgrimageCount: a.pilgrimageCount, firstPilgrimYear: a.firstPilgrimYear, approvedById: cu.id },
+            create: { userId: a.userId, code, location: a.location, pilgrimageCount: a.pilgrimageCount, firstPilgrimYear: a.firstPilgrimYear, approvedById: cu.id },
             update: { active: true, approvedById: cu.id },
           }),
           this.prisma.auditLog.create({ data: { actorId: cu.id, action: 'GURU_APPLICATION_APPROVE', targetType: 'GuruApplication', targetId: id, note: (b.note ?? '').trim() } }),
@@ -132,7 +134,7 @@ export class AdminController {
   @Post('gurus/:userId/deactivate') @HttpCode(200)
   async deactivate(@CurrentUser() cu: AuthUser, @Param('userId', ParseUUIDPipe) userId: string, @Body() b: NoteDto) {
     const r = await this.prisma.guruProfile.updateMany({ where: { userId }, data: { active: false, appearInNearby: false, deactivatedNote: b.note ?? '' } });
-    if (!r.count) throw new NotFoundException('Guruswami not found.');
+    if (!r.count) throw new NotFoundException('Guru Swamy not found.');
     await this.prisma.auditLog.create({ data: { actorId: cu.id, action: 'GURU_DEACTIVATE', targetType: 'User', targetId: userId, note: b.note ?? '' } });
     return { userId, active: false };
   }
@@ -140,7 +142,7 @@ export class AdminController {
   @Post('gurus/:userId/reactivate') @HttpCode(200)
   async reactivate(@CurrentUser() cu: AuthUser, @Param('userId', ParseUUIDPipe) userId: string) {
     const r = await this.prisma.guruProfile.updateMany({ where: { userId }, data: { active: true, deactivatedNote: '' } });
-    if (!r.count) throw new NotFoundException('Guruswami not found.');
+    if (!r.count) throw new NotFoundException('Guru Swamy not found.');
     await this.prisma.auditLog.create({ data: { actorId: cu.id, action: 'GURU_REACTIVATE', targetType: 'User', targetId: userId } });
     return { userId, active: true };
   }
@@ -157,7 +159,7 @@ export class AdminController {
 
   private data(b: Partial<ContentDto>) {
     const { publishFrom, expireOn, onDate, ...rest } = b;
-    for (const [k, v] of Object.entries({ publishFrom, expireOn, onDate })) if (v && !isDay(v)) throw new BadRequestException(`${k} is not a valid date.`);
+    for (const v of [publishFrom, expireOn, onDate]) if (v && !isDay(v)) throw new BadRequestException("Please enter a valid date.");
     return { ...rest, ...(publishFrom ? { publishFrom: toDate(publishFrom) } : {}), ...(expireOn ? { expireOn: toDate(expireOn) } : {}), ...(onDate ? { onDate: toDate(onDate) } : {}) };
   }
 
@@ -170,7 +172,7 @@ export class AdminController {
   @Patch('content/:id')
   async patch(@Param('id', ParseUUIDPipe) id: string, @Body() b: ContentPatchDto) {
     const c = await this.prisma.contentItem.findUnique({ where: { id } });
-    if (!c) throw new NotFoundException('Not found.');
+    if (!c) throw new NotFoundException('This is no longer available.');
     // Any edit to an approved or in-review item cancels the review. It returns to draft and leaves the daily pick.
     const reset = c.status === 'APPROVED' || c.status === 'IN_REVIEW' ? { status: 'DRAFT' as const, reviewerName: '', reviewedAt: null } : {};
     return this.prisma.contentItem.update({ where: { id }, data: { ...this.data(b as Partial<ContentDto>), ...reset } });
@@ -179,7 +181,7 @@ export class AdminController {
   @Post('content/:id/submit') @HttpCode(200)
   async submit(@Param('id', ParseUUIDPipe) id: string) {
     const c = await this.prisma.contentItem.findUnique({ where: { id } });
-    if (!c) throw new NotFoundException('Not found.');
+    if (!c) throw new NotFoundException('This is no longer available.');
     if (c.status !== 'DRAFT' && c.status !== 'WITHDRAWN') throw new ConflictException('Only a draft can be sent for review.');
     if (!(c.textTe.trim() || c.textEn.trim())) throw new BadRequestException('Add the text first.');
     return this.prisma.contentItem.update({ where: { id }, data: { status: 'IN_REVIEW' } });
@@ -188,7 +190,7 @@ export class AdminController {
   @Post('content/:id/approve') @HttpCode(200)
   async approve(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() b: ApproveDto) {
     const c = await this.prisma.contentItem.findUnique({ where: { id } });
-    if (!c) throw new NotFoundException('Not found.');
+    if (!c) throw new NotFoundException('This is no longer available.');
     if (c.status !== 'IN_REVIEW') throw new ConflictException('Send the item for review before approving it.');
     const source = (b.source ?? c.source).trim();
     if (!source) throw new BadRequestException('Record where the text comes from.');
@@ -228,23 +230,60 @@ export class AdminController {
     return rows.map((r) => ({ contentId: r.contentId, kind: r.kind, total: r._sum.count ?? 0 }));
   }
 
+  // ---------- events for everyone ----------
+
+  /** Upcoming events administrators posted. Events whose date has passed are not listed anywhere. */
+  @Get('events')
+  async events(@CurrentUser() cu: AuthUser) {
+    const rows = await this.prisma.communityEvent.findMany({ where: { AND: [{ scope: 'ALL' }, upcoming()] }, orderBy: eventOrder, take: 200, include: eventInclude });
+    return shapeEvents(this.prisma, rows, cu);
+  }
+
+  @Post('events')
+  async addEvent(@CurrentUser() cu: AuthUser, @Body() b: EventDto) {
+    const e = await this.prisma.communityEvent.create({ data: { authorId: cu.id, scope: 'ALL', ...(await eventData(this.prisma, b)) }, include: eventInclude });
+    await this.prisma.auditLog.create({ data: { actorId: cu.id, action: 'EVENT_CREATE', targetType: 'CommunityEvent', targetId: e.id, note: e.title } });
+    await this.notify.eventPosted({ authorId: cu.id, scope: 'ALL', title: e.title, place: e.place });
+    return shapeEvent(e);
+  }
+
+  /** Changes an event for everyone. Every field is replaced, as on the form. Interest answers are kept. */
+  @Patch('events/:id')
+  async editEvent(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() b: EventDto) {
+    const data = await eventData(this.prisma, b);
+    const r = await this.prisma.communityEvent.updateMany({ where: { id, scope: 'ALL' }, data });
+    if (!r.count) throw new NotFoundException('Event not found.');
+    await this.prisma.auditLog.create({ data: { actorId: cu.id, action: 'EVENT_UPDATE', targetType: 'CommunityEvent', targetId: id, note: data.title } });
+    return shapeEvent(await this.prisma.communityEvent.findUniqueOrThrow({ where: { id }, include: eventInclude }));
+  }
+
+  @Delete('events/:id') @HttpCode(200)
+  async removeEvent(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    const r = await this.prisma.communityEvent.deleteMany({ where: { id, scope: 'ALL' } });
+    if (!r.count) throw new NotFoundException('This is no longer available.');
+    await this.prisma.auditLog.create({ data: { actorId: cu.id, action: 'EVENT_DELETE', targetType: 'CommunityEvent', targetId: id } });
+    return { id };
+  }
+
   // ---------- festivals ----------
 
   @Get('festivals')
   async festivals() {
-    return (await this.prisma.festival.findMany({ orderBy: { day: 'asc' } })).map((f) => ({ day: fromDate(f.day), name: f.name }));
+    return (await this.prisma.festival.findMany({ orderBy: { day: 'asc' } })).map((f) => ({ day: fromDate(f.day), name: f.name, nameTe: f.nameTe }));
   }
 
   @Put('festivals/:day')
   async festival(@Param('day') day: string, @Body() b: FestivalDto) {
-    if (!isDay(day)) throw new BadRequestException('Use YYYY-MM-DD.');
-    const f = await this.prisma.festival.upsert({ where: { day: toDate(day) }, create: { day: toDate(day), name: b.name }, update: { name: b.name } });
-    return { day: fromDate(f.day), name: f.name };
+    if (!isDay(day)) throw new BadRequestException('Please enter a valid date.');
+    const name = b.name.trim();
+    const nameTe = (b.nameTe ?? '').trim();
+    const f = await this.prisma.festival.upsert({ where: { day: toDate(day) }, create: { day: toDate(day), name, nameTe }, update: { name, nameTe } });
+    return { day: fromDate(f.day), name: f.name, nameTe: f.nameTe };
   }
 
   @Delete('festivals/:day') @HttpCode(200)
   async delFestival(@Param('day') day: string) {
-    if (!isDay(day)) throw new BadRequestException('Use YYYY-MM-DD.');
+    if (!isDay(day)) throw new BadRequestException('Please enter a valid date.');
     await this.prisma.festival.deleteMany({ where: { day: toDate(day) } });
     return { ok: true };
   }

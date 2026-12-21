@@ -23,9 +23,14 @@ export async function seed(prisma: PrismaClient, demo: boolean) {
   }
   if (!demo) return;
 
-  // Sample festival dates from the prototype. The real calendar still needs a reviewer.
-  for (const [day, name] of [['2026-12-26', 'Mandala Pooja'], ['2027-01-14', 'Makara Sankranti and Makaravilakku']] as const) {
-    await prisma.festival.upsert({ where: { day: d(day)! }, create: { day: d(day)!, name }, update: { name } });
+  // Sample calendar dates. The real calendar is entered by an administrator and still needs a reviewer.
+  const calendar = [
+    ['2026-12-26', 'Mandala Pooja', 'మండల పూజ'],
+    ['2027-01-14', 'Makara Sankranti and Makaravilakku', 'మకర సంక్రాంతి మరియు మకరవిళక్కు'],
+    ['2027-02-12', 'Monthly pooja', 'మాస పూజ'],
+  ] as const;
+  for (const [day, name, nameTe] of calendar) {
+    await prisma.festival.upsert({ where: { day: d(day)! }, create: { day: d(day)!, name, nameTe }, update: { name, nameTe } });
   }
   if ((await prisma.contentItem.count()) > 0) return;
   const items: any[] = JSON.parse(readFileSync(join(__dirname, 'demo-content.json'), 'utf8'));

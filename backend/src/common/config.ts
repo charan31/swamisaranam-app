@@ -7,6 +7,8 @@ export interface AppConfig {
   allowDemoDate: boolean;
   throttleLimit: number;
   minPilgrimages: number;
+  /** Google Maps Platform key with the Places API (New) enabled. Without it, city search uses the built-in list. */
+  googleMapsKey: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -30,6 +32,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throttleLimit: Number(env.THROTTLE_LIMIT ?? 120),
     // The pilgrimage threshold is still a product decision, so it is configurable.
     minPilgrimages: Number(env.MIN_PILGRIMAGES ?? 18),
+    googleMapsKey: env.GOOGLE_MAPS_API_KEY ?? '',
   };
 }
 

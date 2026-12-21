@@ -2,9 +2,16 @@ import { BadRequestException, Body, ConflictException, Controller, Delete, Get, 
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { Inject } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
+import { tagLinkedGuru, untagGuru } from '../common/guru-link';
+import { NotifyService } from '../common/notify.service';
+import { applyGuruNiyamalu, cleanList } from '../common/guru-niyamalu';
 import { AuthUser, CurrentUser, Roles } from '../common/auth';
 import { APP_CONFIG, AppConfig } from '../common/config';
 import { daysBetween, fromDate, todayIST, toDate } from '../common/dates';
+import { EventDto, eventData, eventInclude, eventOrder, shapeEvent, shapeEvents, upcoming } from '../common/events';
+
+/** Deekshas a Swami needs (earlier ones plus those in the app) before they can apply to be a Guru Swamy. */
+export const MIN_GURU_DEEKSHAS = 5;
 
 class ApplyDto {
   @IsString() @MinLength(2) @MaxLength(80) fullName: string;
@@ -26,11 +33,12 @@ class ProfileDto {
   @IsOptional() @IsBoolean() notifyNiyamam?: boolean;
   @IsOptional() @IsBoolean() notifyDeeksha?: boolean;
   @IsOptional() @IsBoolean() notifyRequest?: boolean;
+  /** Approve join requests automatically. Requests already waiting stay for the Guruswami to decide. */
+  @IsOptional() @IsBoolean() autoApprove?: boolean;
 }
-class EventDto {
-  @IsString() @MinLength(2) @MaxLength(80) title: string;
-  @IsOptional() @IsString() @MaxLength(60) when?: string;
-  @IsOptional() @IsString() @MaxLength(100) venue?: string;
+class NiyamaluDto {
+  /** Up to 20 practices. An empty list stops setting any. */
+  @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) @MaxLength(80, { each: true }) items: string[];
 }
 class IrumudiDto {
   @IsOptional() @IsString() @MaxLength(300) note?: string;
@@ -39,7 +47,7 @@ class IrumudiDto {
 
 @Controller('guru')
 export class GuruController {
-  constructor(private prisma: PrismaService, @Inject(APP_CONFIG) private cfg: AppConfig) {}
+  constructor(private prisma: PrismaService, @Inject(APP_CONFIG) private cfg: AppConfig, private notify: NotifyService) {}
 
   // ---------- application (any Swami) ----------
 
@@ -48,6 +56,9 @@ export class GuruController {
     if (b.pilgrimageCount < this.cfg.minPilgrimages) {
       throw new BadRequestException(`At least ${this.cfg.minPilgrimages} completed Sabarimala pilgrimages are needed to apply.`);
     }
+    // Only a Swami with at least MIN_GURU_DEEKSHAS Deekshas in the app (earlier ones plus those recorded) can apply.
+    const [u, recorded] = await Promise.all([this.prisma.user.findUniqueOrThrow({ where: { id: cu.id }, select: { priorDeekshas: true } }), this.prisma.deekshaRecord.count({ where: { userId: cu.id } })]);
+    if (u.priorDeekshas + recorded < MIN_GURU_DEEKSHAS) throw new BadRequestException(`At least ${MIN_GURU_DEEKSHAS} Deekshas are needed to apply to be a Guru Swamy.`);
     const ex = await this.prisma.guruApplication.findUnique({ where: { userId: cu.id } });
     if (ex && (ex.status === 'SUBMITTED' || ex.status === 'APPROVED')) throw new ConflictException('Your application is already ' + (ex.status === 'APPROVED' ? 'approved.' : 'under review.'));
     const data = { fullName: b.fullName, location: b.location, deekshaCount: b.deekshaCount, pilgrimageCount: b.pilgrimageCount, firstPilgrimYear: b.firstPilgrimYear ?? null, experience: b.experience, referees: b.referees ?? '' };
@@ -81,14 +92,15 @@ export class GuruController {
       data.lon = p.lon;
       lat = p.lat;
     }
-    if (b.appearInNearby && lat == null) throw new BadRequestException('Choose your place first so Swamis can find you nearby.');
+    // Without a place of their own, the city on their profile places them.
+    if (b.appearInNearby && lat == null && !(await this.prisma.user.findUnique({ where: { id: cu.id }, select: { placeId: true } }))?.placeId) throw new BadRequestException('Choose your place first so Swamis can find you nearby.');
     await this.prisma.guruProfile.update({ where: { userId: cu.id }, data });
     return this.guruCard(cu.id);
   }
 
   private async guruCard(id: string) {
     const g = await this.prisma.guruProfile.findUniqueOrThrow({ where: { userId: id } });
-    return { code: g.code, active: g.active, intro: g.intro, location: g.location, showPilgrimages: g.showPilgrimages, showMemberCount: g.showMemberCount, appearInNearby: g.appearInNearby, notify: { pooja: g.notifyPooja, niyamam: g.notifyNiyamam, deeksha: g.notifyDeeksha, request: g.notifyRequest } };
+    return { code: g.code, active: g.active, intro: g.intro, location: g.location, showPilgrimages: g.showPilgrimages, showMemberCount: g.showMemberCount, appearInNearby: g.appearInNearby, autoApprove: g.autoApprove, notify: { pooja: g.notifyPooja, niyamam: g.notifyNiyamam, deeksha: g.notifyDeeksha, request: g.notifyRequest } };
   }
 
   // ---------- associations (Guruswami side) ----------
@@ -120,6 +132,21 @@ export class GuruController {
       data: { status: to, decidedAt: new Date(), endedAt: to === 'ENDED' ? new Date() : undefined },
     });
     if (res.count !== 1) throw new NotFoundException('Nothing to update.');
+    // The Swami hears the answer to their request. Ending a link later sends nothing.
+    if (from === 'PENDING') {
+      const a = await this.prisma.association.findUnique({ where: { id }, select: { swamiId: true } });
+      if (a) await this.notify.joinAnswered(a.swamiId, guruId, to === 'ACTIVE');
+      // A Swami who is now linked follows this Guruswami's Niyamalu, in the Deeksha they keep now too.
+      if (a && to === 'ACTIVE') {
+        await applyGuruNiyamalu(this.prisma, a.swamiId);
+        await tagLinkedGuru(this.prisma, a.swamiId); // and is the Guruswami of their current Deeksha
+      }
+    }
+    // A link the Guruswami ends is no longer the Swami's Deeksha tag.
+    if (to === 'ENDED') {
+      const a = await this.prisma.association.findUnique({ where: { id }, select: { swamiId: true } });
+      if (a) await untagGuru(this.prisma, a.swamiId, guruId);
+    }
     return { id, status: to };
   }
 
@@ -142,7 +169,7 @@ export class GuruController {
   @Get('associations/:id/summary') @Roles('GURUSWAMI')
   async summary(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
     const a = await this.prisma.association.findFirst({ where: { id, guruId: cu.id, status: 'ACTIVE' }, include: { swami: { select: { id: true, displayName: true, city: true, priorDeekshas: true } } } });
-    if (!a) throw new NotFoundException('Not found.');
+    if (!a) throw new NotFoundException('This is no longer available.');
     const today = todayIST();
     const day = toDate(today);
     const out: Record<string, unknown> = { id: a.id, swami: { name: a.swami.displayName || 'Swami', city: a.swami.city } };
@@ -167,21 +194,6 @@ export class GuruController {
       out.irumudi = { done, total };
     }
     return out;
-  }
-
-  // ---------- notifications ----------
-
-  @Get('notifications') @Roles('GURUSWAMI')
-  async notifications(@CurrentUser() cu: AuthUser, @Query('limit') limit?: string) {
-    const take = Math.min(Math.max(parseInt(limit ?? '30', 10) || 30, 1), 100);
-    const rows = await this.prisma.notification.findMany({ where: { recipientId: cu.id }, orderBy: { createdAt: 'desc' }, take });
-    return rows.map((n) => ({ id: n.id, type: n.type, text: n.text, createdAt: n.createdAt, read: !!n.readAt }));
-  }
-
-  @Post('notifications/read') @Roles('GURUSWAMI') @HttpCode(200)
-  async read(@CurrentUser() cu: AuthUser) {
-    const r = await this.prisma.notification.updateMany({ where: { recipientId: cu.id, readAt: null }, data: { readAt: new Date() } });
-    return { marked: r.count };
   }
 
   // ---------- Irumudi checklist ----------
@@ -227,25 +239,57 @@ export class GuruController {
     return { shared: false };
   }
 
+  // ---------- Niyamalu for linked Swamis ----------
+
+  @Get('niyamalu') @Roles('GURUSWAMI')
+  async getNiyamalu(@CurrentUser() cu: AuthUser) {
+    const g = await this.prisma.guruProfile.findUniqueOrThrow({ where: { userId: cu.id }, select: { niyamalu: true } });
+    return { items: g.niyamalu };
+  }
+
+  /**
+   * Sets the practices every linked Swami follows. They are added to each new Deeksha, and at once to the Deeksha a
+   * linked Swami is keeping now. Practices removed here stay in a Deeksha already running, so no tick is lost.
+   */
+  @Put('niyamalu') @Roles('GURUSWAMI')
+  async setNiyamalu(@CurrentUser() cu: AuthUser, @Body() b: NiyamaluDto) {
+    const items = cleanList(b.items);
+    await this.prisma.guruProfile.update({ where: { userId: cu.id }, data: { niyamalu: items } });
+    const links = await this.prisma.association.findMany({ where: { guruId: cu.id, status: 'ACTIVE' }, select: { swamiId: true } });
+    for (const l of links) await applyGuruNiyamalu(this.prisma, l.swamiId);
+    return { items };
+  }
+
   // ---------- events ----------
 
   @Get('events') @Roles('GURUSWAMI')
   async myEvents(@CurrentUser() cu: AuthUser) {
-    const rows = await this.prisma.communityEvent.findMany({ where: { guruId: cu.id }, orderBy: { createdAt: 'desc' }, take: 50 });
-    return rows.map((e) => ({ id: e.id, title: e.title, when: e.whenText, venue: e.venue }));
+    // Events whose date has passed are not listed anywhere.
+    const rows = await this.prisma.communityEvent.findMany({ where: { AND: [{ authorId: cu.id, scope: 'GROUP' }, upcoming()] }, orderBy: eventOrder, take: 50, include: eventInclude });
+    return shapeEvents(this.prisma, rows, cu);
   }
 
   @Post('events') @Roles('GURUSWAMI')
   async addEvent(@CurrentUser() cu: AuthUser, @Body() b: EventDto) {
-    if ((await this.prisma.communityEvent.count({ where: { guruId: cu.id } })) >= 20) throw new BadRequestException('You can keep up to 20 events. Remove an old one first.');
-    const e = await this.prisma.communityEvent.create({ data: { guruId: cu.id, title: b.title.trim(), whenText: b.when?.trim() ?? '', venue: b.venue?.trim() ?? '' } });
-    return { id: e.id, title: e.title, when: e.whenText, venue: e.venue };
+    // Only upcoming events count: past ones are hidden and cannot be removed from the app.
+    if ((await this.prisma.communityEvent.count({ where: { AND: [{ authorId: cu.id, scope: 'GROUP' }, upcoming()] } })) >= 20) throw new BadRequestException('You can keep up to 20 events. Remove an old one first.');
+    const e = await this.prisma.communityEvent.create({ data: { authorId: cu.id, scope: 'GROUP', ...(await eventData(this.prisma, b, true)) }, include: eventInclude });
+    await this.notify.eventPosted({ authorId: cu.id, scope: 'GROUP', title: e.title, place: e.place, openToAll: e.openToAll });
+    return shapeEvent(e);
+  }
+
+  /** Changes one of the Guruswami's own events. Every field is replaced, as on the form. */
+  @Patch('events/:id') @Roles('GURUSWAMI')
+  async editEvent(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() b: EventDto) {
+    const r = await this.prisma.communityEvent.updateMany({ where: { id, authorId: cu.id, scope: 'GROUP' }, data: await eventData(this.prisma, b, true) });
+    if (!r.count) throw new NotFoundException('Event not found.');
+    return shapeEvent(await this.prisma.communityEvent.findUniqueOrThrow({ where: { id }, include: eventInclude }));
   }
 
   @Delete('events/:id') @Roles('GURUSWAMI') @HttpCode(200)
   async removeEvent(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
-    const r = await this.prisma.communityEvent.deleteMany({ where: { id, guruId: cu.id } });
-    if (!r.count) throw new NotFoundException('Not found.');
+    const r = await this.prisma.communityEvent.deleteMany({ where: { id, authorId: cu.id, scope: 'GROUP' } });
+    if (!r.count) throw new NotFoundException('This is no longer available.');
     return { id };
   }
 }

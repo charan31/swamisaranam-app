@@ -14,6 +14,8 @@ import { ContentService } from './content/content.service';
 import { DeekshaController } from './deeksha/deeksha.controller';
 import { GuruController } from './guru/guru.controller';
 import { MeController } from './me/me.controller';
+import { PlacesController } from './places/places.controller';
+import { PlacesService } from './places/places.service';
 import { PrismaService } from './prisma.service';
 
 @Controller('health')
@@ -33,9 +35,9 @@ const config = loadConfig();
     JwtModule.register({ global: true, secret: config.jwtSecret }),
     ThrottlerModule.forRoot({ throttlers: [{ ttl: 60_000, limit: config.throttleLimit }], skipIf: () => process.env.THROTTLE_OFF === 'true' }),
   ],
-  controllers: [HealthController, AuthController, MeController, DeekshaController, GuruController, CommunityController, ContentController, AdminController],
+  controllers: [HealthController, AuthController, MeController, DeekshaController, GuruController, CommunityController, ContentController, AdminController, PlacesController],
   providers: [
-    PrismaService, AuthService, NotifyService, ContentService,
+    PrismaService, AuthService, NotifyService, ContentService, PlacesService,
     { provide: APP_CONFIG, useValue: config },
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: AuthGuard },

@@ -1,7 +1,7 @@
-# SwamiSaranam app (iOS and Android)
+# Swamy Connect app (iOS and Android)
 
-An Expo app for Ayyappa devotees. Sign-in, Home, Pooja and Deeksha are native screens. Community, Toolkit and
-Profile still run the earlier prototype page inside the app, until they are rebuilt natively.
+An Expo app for Ayyappa devotees. Every screen is native React Native: sign-in, Home, Pooja, Deeksha, Community,
+Profile, the Guruswami Toolkit and the admin portal.
 
 The app needs the backend in `backend/`. Setup, rules and endpoints are in `backend/README.md`.
 
@@ -23,12 +23,15 @@ npx expo start --ios     # or --android, or scan the QR code with Expo Go
 - **Routing:** Expo Router, files in `src/app`. `_layout.tsx` shows sign-in or the tabs depending on the session.
 - **Sign-in:** `src/lib/auth.tsx`. The access and refresh tokens are kept in the device keychain or keystore
   (`expo-secure-store`). The refresh token rotates, so `src/lib/api.ts` runs one refresh at a time.
-- **Native screens:** `src/app/sign-in.tsx`, `src/app/(tabs)/index.tsx` (Home), `pooja.tsx`, `deeksha.tsx`.
-- **Prototype screens:** `src/components/ProtoWebView.tsx` shows `src/html.ts` for Community, Toolkit, Profile and
-  the pooja steps. The native app owns the session. The page gets a short-lived access token only, and asks the app
-  for a new one through a message when it expires. It never sees the refresh token.
-- **Refreshing the prototype page:** after changing `prototype/swamisaranam.html` or `prototype/api-layer.js` run
-  `python3 scripts/build-html.py prototype/swamisaranam.html`.
+- **Tabs:** `src/app/(tabs)/`: Home (`index.tsx`), Pooja, Community (the admin portal for administrators),
+  Toolkit (Guruswamis only) and Profile.
+- **Other screens:** one file each in `src/app/`. Deeksha: `journey`, `start-deeksha`, `active-deeksha`,
+  `deeksha-history`. Guruswami links: `join-guru`, `my-guru`, `apply-guru`. Toolkit: `guru-*`. Admin: `admin-*`.
+  Events for admins and Guruswamis: `manage-events`.
+- **Text:** English and Telugu labels in `src/lib/i18n.ts`, `i18n-profile.ts` and `i18n-guru.ts`. The pooja steps
+  are in `src/lib/pooja-data.ts`.
+- **Errors:** the server marks messages written for people with `friendly: true`. The app shows only those, and a
+  general message for anything else.
 
 ## Make installable builds
 
@@ -38,18 +41,15 @@ You need a free Expo account (`npm install -g eas-cli`, then `eas login`).
 - **Android Play Store file (.aab):** `eas build -p android --profile production`. Needs a Google Play developer account.
 - **iPhone:** `eas build -p ios --profile production`. Needs an Apple Developer account (paid). Then `eas submit -p ios`.
 
-The app id in `app.json` is `com.swamisaranam.app`. Change it before the first store build if you want another one.
+The app id in `app.json` is `com.swamyconnect.app`. Change it before the first store build if you want another one.
 Set `EXPO_PUBLIC_API_URL` to your real `https` server in the EAS build profile.
 
 ## Known gaps
 
-- Community, Toolkit and Profile are still the prototype page. Apple can reject apps that look like a web page,
-  so rebuild them natively before an App Store release.
-- The pooja steps text is in the prototype page and is sample text. Native pooja steps need reviewed content in
-  the database first.
-- Niyamalu names are kept on the phone for each Deeksha. Only the done and total counts go to the server.
+- The pooja steps in `src/lib/pooja-data.ts` are sample text and need review.
+- There is no screen yet for administrators to edit the festival calendar. The server has the endpoints
+  (`/admin/festivals`).
+- Guruswami codes have no QR code, and there are no one-time invitation links.
 - Audio for content items is not played yet.
-- The prototype page loads web fonts and the QR library from the internet.
 - No religious text in the app has been reviewed. Do not publish before a reviewer approves it.
-- Nothing here has been run on a phone or simulator. It was typechecked, bundled for iOS and Android, and its
-  sign-in and WebView logic were tested against the real backend.
+- Tested on the iOS simulator in Expo Go. Not yet tested on Android or on a real phone.
