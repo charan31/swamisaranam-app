@@ -4,13 +4,14 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { ApiError, api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useT } from '../i18n';
+import { GuruCodeField } from '../components/GuruCodeField';
 import { todayLocal } from '../lib/dates';
 import { fmtDay, type Association, type DeekshaView } from '../lib/profile';
 import { DeekshaCard } from '../components/DeekshaCard';
 import { BackBtn, Btn, Card, Chip, DateField, ErrorText, Field, Screen, Segments, Sub } from '../components/ui';
 import { C, SP } from '../lib/theme';
 
-/** The current Deeksha: today's pooja and checklist, the Sabarimala date, the Guruswami tag, and ending it. */
+/** The current Deeksha: today's Niyamalu checklist, the Sabarimala date, the Guruswami tag, and ending it. */
 export default function ActiveDeeksha() {
   const { me } = useAuth();
   const { t } = useT();
@@ -19,7 +20,6 @@ export default function ActiveDeeksha() {
   const tagAsked = useRef(tag === '1');
   const [view, setView] = useState<DeekshaView | null>(null);
   const [doneItems, setDoneItems] = useState<string[]>([]);
-  const [poojaDone, setPoojaDone] = useState(false);
   const [myGuru, setMyGuru] = useState<Association | null>(null);
   const [err, setErr] = useState('');
   // Tagging a Guruswami
@@ -39,12 +39,11 @@ export default function ActiveDeeksha() {
     try {
       const v = await api<DeekshaView>('GET', '/deeksha');
       if (!v.active) return router.replace('/deeksha-history');
-      const [n, p] = await Promise.all([api<{ doneItems: string[] }>('GET', '/niyamam/today'), api<{ done: boolean }>('GET', '/pooja/today')]);
+      const n = await api<{ doneItems: string[] }>('GET', '/niyamam/today');
       setView(v);
       setDoneItems(n.doneItems);
-      setPoojaDone(p.done);
-      // The Swami's linked Guruswami fills in the code in the tag form.
-      if (me?.role === 'SWAMI') setMyGuru(await api<Association[]>('GET', '/associations').then((as) => as.find((x) => x.status === 'ACTIVE') ?? null, () => null));
+      // The Swami's Guruswami from Profile (linked, or a request still waiting): the same Guruswami as this Deeksha's.
+      if (me?.role === 'SWAMI') setMyGuru(await api<Association[]>('GET', '/associations').then((as) => as[0] ?? null, () => null));
       setErr('');
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : t.couldNotLoad);
@@ -106,6 +105,7 @@ export default function ActiveDeeksha() {
       const body = by === 'code' ? { guruCode: code.trim().toUpperCase(), fromDate: from } : { guruName: gname.trim(), fromDate: from };
       setView(await api<DeekshaView>('POST', `/deeksha/${a.id}/guru-tag`, body));
       setTagging(false);
+      load(); // the link in Profile changes with it
     } catch (e) {
       setTagErr(e instanceof ApiError ? e.message : t.couldNotSave);
     } finally {
@@ -113,7 +113,7 @@ export default function ActiveDeeksha() {
     }
   };
   const removeTag = () =>
-    Alert.alert(t.removeTagQ, '', [
+    Alert.alert(t.removeTagQ, cur?.code ? t.removeTagLinked(cur.name) : '', [
       { text: t.cancel, style: 'cancel' },
       {
         text: t.removeTag,
@@ -121,6 +121,7 @@ export default function ActiveDeeksha() {
         onPress: async () => {
           try {
             setView(await api<DeekshaView>('DELETE', `/deeksha/${a.id}/guru-tag`));
+            load();
           } catch (e) {
             setErr(e instanceof ApiError ? e.message : t.couldNotSave);
           }
@@ -146,9 +147,7 @@ export default function ActiveDeeksha() {
       <DeekshaCard
         deeksha={{ ...a, dayNumber: a.dayNumber ?? 1 }}
         doneItems={doneItems}
-        poojaDone={poojaDone}
         onDoneItems={setDoneItems}
-        onPoojaDone={() => setPoojaDone(true)}
       />
       <ErrorText>{err}</ErrorText>
 
@@ -164,6 +163,8 @@ export default function ActiveDeeksha() {
             <Text style={styles.body}>{cur.name}</Text>
             {cur.code ? <Chip text={cur.code} tone="gold" /> : null}
           </View>
+        ) : myGuru?.status === 'PENDING' ? (
+          <Sub>{t.tagPending(myGuru.guru.name)}</Sub>
         ) : (
           <Sub>{t.noGuruTagged}</Sub>
         )}
@@ -186,7 +187,7 @@ export default function ActiveDeeksha() {
               ]}
             />
             {by === 'code' ? (
-              <Field label={t.guruCode} value={code} onChangeText={setCode} autoCapitalize="characters" placeholder="AYY-XXXXXX" maxLength={20} />
+              <GuruCodeField label={t.guruCode} value={code} onChange={setCode} />
             ) : (
               <Field label={t.guruName} value={gname} onChangeText={setGname} maxLength={80} />
             )}

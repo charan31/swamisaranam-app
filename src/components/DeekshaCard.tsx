@@ -1,3 +1,4 @@
+import { StageBadge } from './StageBadge';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
@@ -15,21 +16,20 @@ export type GuruTag = { id: string; name: string; code: string | null; from: str
 export type ActiveDeeksha = { id: string; number: number; title: string; startDate: string; yatraDate: string | null; dayNumber: number; niyamalu: string[]; guruTags: GuruTag[] };
 
 /**
- * Shown on Home while a Deeksha is active: the day count, today's pooja and today's Niyamalu. Everything is saved
- * on the server at once, so the Pooja tab and the Guruswami (if the Swami shares it) see the same.
+ * Shown on Home while a Deeksha is active: the day count and today's Niyamalu. Daily pooja (Ushahkala and Sandhyakala)
+ * is tracked as Niyamalu only. Ticks are saved on the server at once, so the Guruswami (if the Swami shares it) sees the same.
  */
-export function DeekshaCard({ deeksha, doneItems, poojaDone, onDoneItems, onPoojaDone, tagLink }: {
+export function DeekshaCard({ deeksha, doneItems, onDoneItems, tagLink, openOnPress }: {
   deeksha: ActiveDeeksha;
   doneItems: string[];
-  poojaDone: boolean;
   onDoneItems: (items: string[]) => void;
-  onPoojaDone: () => void;
   /** Show a Tag a Guruswami link when none is tagged. Off on the Deeksha screen, which has its own tag card. */
   tagLink?: boolean;
+  /** On Home: tapping the card opens the Active Deeksha screen. Ticks and the tag link still work on their own. */
+  openOnPress?: boolean;
 }) {
   const { t, practice } = useT();
   const [err, setErr] = useState('');
-  const [savingPooja, setSavingPooja] = useState(false);
 
   const toggle = async (name: string) => {
     const before = doneItems;
@@ -45,20 +45,6 @@ export function DeekshaCard({ deeksha, doneItems, poojaDone, onDoneItems, onPooj
     }
   };
 
-  const markPooja = async () => {
-    if (poojaDone || savingPooja) return;
-    setSavingPooja(true);
-    try {
-      await api('PUT', '/pooja/today', {});
-      onPoojaDone();
-      setErr('');
-    } catch (e) {
-      setErr(e instanceof ApiError ? e.message : t.couldNotSave);
-    } finally {
-      setSavingPooja(false);
-    }
-  };
-
   const names = deeksha.niyamalu;
   const done = names.filter((n) => doneItems.includes(n)).length;
   const toYatra = deeksha.yatraDate ? daysUntil(deeksha.yatraDate) : null;
@@ -66,15 +52,20 @@ export function DeekshaCard({ deeksha, doneItems, poojaDone, onDoneItems, onPooj
   // The current tag is the one with no end date. Earlier tags stay in the Deeksha's history.
   const guru = (deeksha.guruTags ?? []).find((g) => !g.to);
 
-  return (
+  const open = () => router.push('/active-deeksha');
+  const card = (
     <Card style={{ borderColor: C.gold }}>
-      <View style={styles.head}>
+      {/* On Home the header is the button screen readers use to open the Deeksha, so the ticks stay reachable. */}
+      <View
+        style={styles.head}
+        {...(openOnPress ? { accessible: true, accessibilityRole: 'button' as const, accessibilityLabel: `${t.openDeeksha}, ${t.deekshaN(deeksha.number, '')}, ${t.dayN(deeksha.dayNumber)}`, onAccessibilityTap: open } : {})}
+      >
         <View style={{ flex: 1, gap: 2 }}>
           <View style={styles.live}>
             <LiveDot />
             <Text style={[styles.cat, { color: C.ok }]}>{t.activeDeeksha}</Text>
           </View>
-          <Text style={styles.title}>{t.deekshaN(deeksha.number, deeksha.title)}</Text>
+          <Text style={styles.title}>{t.deekshaN(deeksha.number, '')}</Text>
           {toYatra != null && toYatra >= 0 && <Text style={styles.sub}>{toYatra === 0 ? t.yatraToday : t.daysToYatra(toYatra)}</Text>}
         </View>
         <View style={styles.day} accessible accessibilityLabel={t.dayN(deeksha.dayNumber)}>
@@ -82,6 +73,8 @@ export function DeekshaCard({ deeksha, doneItems, poojaDone, onDoneItems, onPooj
           <Text style={styles.dayNum}>{deeksha.dayNumber}</Text>
         </View>
       </View>
+
+      <StageBadge n={deeksha.number} titleOnly />
 
       <View style={styles.section}>
         <View style={styles.info}>
@@ -93,7 +86,6 @@ export function DeekshaCard({ deeksha, doneItems, poojaDone, onDoneItems, onPooj
           {guru ? (
             <Text style={styles.infoText}>
               {t.guruswami}: <Text style={styles.infoStrong}>{guru.name}</Text>
-              {guru.code ? ` · ${guru.code}` : ''}
             </Text>
           ) : !tagLink ? (
             <Text style={[styles.infoText, { color: C.muted, flex: 1 }]}>{t.noGuruTagged}</Text>
@@ -114,10 +106,6 @@ export function DeekshaCard({ deeksha, doneItems, poojaDone, onDoneItems, onPooj
       </View>
 
       <View style={styles.section}>
-        <Check label={poojaDone ? t.poojaDoneToday : t.todaysPooja} checked={poojaDone} disabled={poojaDone || savingPooja} onToggle={markPooja} />
-      </View>
-
-      <View style={styles.section}>
         <View style={styles.rowBetween}>
           <View style={styles.titleRow}>
             <Ionicons name="checkbox-outline" size={18} color={C.gold} accessibilityElementsHidden importantForAccessibility="no" />
@@ -135,6 +123,13 @@ export function DeekshaCard({ deeksha, doneItems, poojaDone, onDoneItems, onPooj
 
       <ErrorText>{err}</ErrorText>
     </Card>
+  );
+  if (!openOnPress) return card;
+  // The whole card opens the Deeksha.
+  return (
+    <Pressable accessible={false} onPress={open} style={({ pressed }) => pressed && { opacity: 0.85 }}>
+      {card}
+    </Pressable>
   );
 }
 

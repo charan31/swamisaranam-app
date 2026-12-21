@@ -93,10 +93,9 @@ export default function GuruMembers() {
               </View>
               {!!d && <Chip text={t.dayN(d.dayNumber)} tone="gold" />}
             </View>
-            {!!d && (n || m.summary?.poojaToday) && (
+            {!!d && !!n && n.total > 0 && (
               <View style={styles.tags}>
-                {!!n && n.total > 0 && <Sub style={{ fontSize: 13 }}>{t.niyamaluToday(n.done, n.total)}</Sub>}
-                {m.summary?.poojaToday && <Chip text={t.poojaDoneTag} tone="ok" />}
+                <Sub style={{ fontSize: 13 }}>{t.niyamaluToday(n.done, n.total)}</Sub>
               </View>
             )}
             {!!d && !!n && n.total > 0 && (

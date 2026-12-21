@@ -1,47 +1,40 @@
-import { useCallback, useRef, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useState } from 'react';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { ApiError, api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useT } from '../i18n';
-import { eventWhere, formatEventTime, todayLocal, type Event } from '../lib/dates';
-import { CityField } from '../components/CityField';
+import { type Event } from '../lib/dates';
 import { EventPulse } from '../components/EventPulse';
-import { BackBtn, Btn, Card, DateField, ErrorText, Field, H1, Screen, Sub, TimeField } from '../components/ui';
-import { C } from '../lib/theme';
+import { EventSheet } from '../components/EventSheet';
+import { EventHeader, EventInfo } from '../components/EventInfo';
+import { BackBtn, ErrorText, H1, Screen, Sub } from '../components/ui';
+import { C, SP } from '../lib/theme';
 
 /**
- * Administrators post events that every Swami and Guruswami sees. A Guruswami posts events that only
- * the Swamis linked to them see. Both show on Home and in Community. Either can edit or delete their events.
+ * Administrators post events that every Swami and Guru Swamy sees. A Guru Swamy posts events for the Swamis
+ * linked to them, or for everyone nearby, with a category, a Swamis limit, a host, food and a map link. A Swami posts
+ * the same kind of event for their Guru Swamy's group (the Guru Swamy and fellow Swamis), or for everyone nearby. Both show on Home and in Community. Either can edit or delete their events.
  * An event's city decides who sees an event for everyone: Swamis within 100 km of it.
+ * The page lists the events; adding or changing one opens a sheet from the bottom.
  */
 
-/** A stored start time as the India date and time the form shows. */
-const istParts = (iso: string) => {
-  const s = new Date(Date.parse(iso) + 330 * 60_000).toISOString();
-  return { date: s.slice(0, 10), time: s.slice(11, 16) };
-};
 export default function ManageEvents() {
   const { me } = useAuth();
   const guru = me?.role === 'GURUSWAMI';
-  const base = guru ? '/guru/events' : '/admin/events';
+  const swami = me?.role === 'SWAMI';
+  const base = guru ? '/guru/events' : swami ? '/community/my-events' : '/admin/events';
   const { t } = useT();
-  const [list, setList] = useState<Event[]>([]);
-  const [title, setTitle] = useState('');
-  const [date, setDate] = useState(todayLocal());
-  const [time, setTime] = useState('18:00');
-  const [venue, setVenue] = useState('');
-  const [city, setCity] = useState('');
-  const [placeId, setPlaceId] = useState<string | null>(null);
-  // The event being edited. null = the form adds a new event.
-  const [editing, setEditing] = useState<string | null>(null);
-  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const [list, setList] = useState<Event[] | null>(null);
   const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
+  // The sheet: closed, open to add (event null), or open to change an event.
+  const [sheet, setSheet] = useState<{ event: Event | null } | false>(false);
 
   const load = useCallback(async () => {
     try {
       setList(await api<Event[]>('GET', base));
+      setErr('');
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : t.couldNotLoad);
     }
@@ -52,52 +45,6 @@ export default function ManageEvents() {
     }, [load]),
   );
 
-  const reset = () => {
-    setEditing(null);
-    setTitle('');
-    setVenue('');
-    setCity('');
-    setPlaceId(null);
-    setDate(todayLocal());
-    setTime('18:00');
-  };
-
-  const startEdit = (e: Event) => {
-    setErr('');
-    setEditing(e.id);
-    setTitle(e.title);
-    setVenue(e.venue);
-    setCity(e.place?.name ?? '');
-    setPlaceId(e.place?.id ?? null);
-    // Older events may have no date or no time: the form starts them at today and 6 PM, to be corrected.
-    const p = e.startsAt ? istParts(e.startsAt) : null;
-    setDate(p && p.date >= todayLocal() ? p.date : todayLocal());
-    setTime(p && !e.allDay ? p.time : '18:00');
-    scroll.current?.scrollTo({ y: 0, animated: true });
-  };
-
-  const save = async () => {
-    setErr('');
-    setBusy(true);
-    try {
-      // The date and time picked are India time, the same as the server and every other screen.
-      // Both are required, so every event has a date and a time.
-      const startsAt = `${date}T${time}:00+05:30`;
-      // A city typed without picking a suggestion is kept in the venue line, so it is not lost.
-      const typed = !placeId && city.trim() ? city.trim() : '';
-      const v = [venue.trim(), typed].filter(Boolean).join(', ');
-      const body = { title: title.trim(), startsAt, allDay: false, venue: v || undefined, placeId: placeId ?? null };
-      if (editing) await api('PATCH', `${base}/${editing}`, body);
-      else await api('POST', base, body);
-      reset();
-      await load();
-    } catch (e) {
-      setErr(e instanceof ApiError ? e.message : t.couldNotSave);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const remove = (e: Event) =>
     Alert.alert(t.deleteEventTitle, e.title, [
       { text: t.cancel, style: 'cancel' },
@@ -107,7 +54,6 @@ export default function ManageEvents() {
         onPress: async () => {
           try {
             await api('DELETE', `${base}/${e.id}`);
-            if (editing === e.id) reset();
             await load();
           } catch (x) {
             setErr(x instanceof ApiError ? x.message : t.couldNotSave);
@@ -116,54 +62,100 @@ export default function ManageEvents() {
       },
     ]);
 
+  const add = () => setSheet({ event: null });
+
   return (
-    <Screen scrollRef={scroll}>
-      <BackBtn label={t.back} />
-      <H1>{guru ? t.groupEvents : t.eventsForEveryone}</H1>
-      <Sub>{guru ? t.groupEventsSub : t.eventsForEveryoneSub}</Sub>
+    <>
+      <Screen onRefresh={load}>
+        <BackBtn label={t.back} />
+        <H1>{guru ? t.groupEvents : swami ? t.myEvents : t.eventsForEveryone}</H1>
+        <Sub>{guru ? t.groupEventsSub : swami ? t.myEventsSub : t.eventsForEveryoneSub}</Sub>
 
-      {(me?.role === 'ADMIN' || guru) && (
-        <Card>
-          <Text style={styles.cat}>{editing ? t.editEventTitle : t.newEvent}</Text>
-          <Field label={t.eventTitle} value={title} onChangeText={setTitle} maxLength={80} placeholder="Ayyappa Weekly Pooja" />
-          <DateField label={t.eventDate} value={date} onChange={setDate} min={todayLocal()} />
-          <TimeField label={t.eventTime} value={time} onChange={setTime} />
-          <Field label={t.eventVenue} value={venue} onChangeText={setVenue} maxLength={100} placeholder="Sri Ayyappa Temple" />
-          <CityField label={t.eventCity} value={city} placeId={placeId} placeholder="Miyapur, Pithapuram…" onChange={(c, id) => { setCity(c); setPlaceId(id); }} />
-          {!guru && <Sub>{t.eventCityHint}</Sub>}
-          <ErrorText>{err}</ErrorText>
-          <Btn title={editing ? t.saveChanges : t.addEvent} loading={busy} disabled={title.trim().length < 2 || !date || !time} onPress={save} />
-          {!!editing && <Btn title={t.cancel} kind="ghost" onPress={reset} />}
-        </Card>
-      )}
+        {list && list.length > 0 && (
+          <View style={styles.bar}>
+            <Text style={styles.count}>{t.upcomingN(list.length)}</Text>
+            <AddButton label={t.addAnEvent} onPress={add} small />
+          </View>
+        )}
 
-      {list.length === 0 && <Sub>{t.noEvents}</Sub>}
-      {list.map((e) => {
-        return (
-          <Card key={e.id}>
-            <Text style={styles.title}>{e.title}</Text>
-            <Sub>
-              {e.startsAt ? formatEventTime(e.startsAt, e.allDay, t) : e.when || t.dateTbc}
-            </Sub>
-            <Sub>{eventWhere(e, t)}</Sub>
-            <EventPulse event={e} onChange={(p) => setList((l) => l.map((x) => (x.id === p.id ? { ...x, ...p } : x)))} />
-            <View style={styles.row}>
-              <View style={{ flex: 1 }}>
-                <Btn title={t.editEvent} kind="ghost" onPress={() => startEdit(e)} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Btn title={t.deleteEvent} kind="danger" onPress={() => remove(e)} />
+        <ErrorText>{err}</ErrorText>
+
+        {list && list.length === 0 && (
+          <View style={styles.empty}>
+            <View style={styles.emptyIcon}>
+              <Ionicons name="calendar-outline" size={34} color={C.gold} />
+            </View>
+            <Text style={styles.emptyTitle}>{t.noEvents}</Text>
+            <Sub style={{ textAlign: 'center' }}>{t.noEventsSub}</Sub>
+            <AddButton label={t.addAnEvent} onPress={add} />
+          </View>
+        )}
+
+        {list?.map((e) => {
+          return (
+            <View key={e.id} style={styles.card}>
+              <EventHeader event={e} />
+
+              <EventInfo event={e} audience />
+
+              <View style={styles.foot}>
+                <View style={{ flex: 1 }}>
+                  <EventPulse event={e} onChange={(p) => setList((l) => l && l.map((x) => (x.id === p.id ? { ...x, ...p } : x)))} />
+                </View>
+                <IconBtn icon="create-outline" label={`${t.editEvent}: ${e.title}`} onPress={() => setSheet({ event: e })} />
+                <IconBtn icon="trash-outline" label={`${t.deleteEvent}: ${e.title}`} onPress={() => remove(e)} danger />
               </View>
             </View>
-          </Card>
-        );
-      })}
-    </Screen>
+          );
+        })}
+      </Screen>
+
+      <EventSheet
+        visible={!!sheet}
+        event={sheet ? sheet.event : null}
+        base={base}
+        cityHint={guru || swami ? undefined : t.eventCityHint}
+        onClose={() => setSheet(false)}
+        onSaved={() => {
+          setSheet(false);
+          load();
+        }}
+      />
+    </>
+  );
+}
+
+function AddButton({ label, onPress, small }: { label: string; onPress: () => void; small?: boolean }) {
+  return (
+    <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.add, small && styles.addSmall, pressed && { opacity: 0.8 }]}>
+      <Ionicons name="add" size={small ? 18 : 22} color="#000" />
+      <Text style={[styles.addText, small && { fontSize: 14 }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function IconBtn({ icon, label, onPress, danger }: { icon: 'create-outline' | 'trash-outline'; label: string; onPress: () => void; danger?: boolean }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} hitSlop={4} style={({ pressed }) => [styles.icon, danger && { borderColor: 'rgba(255,154,143,0.35)' }, pressed && { opacity: 0.7 }]}>
+      <Ionicons name={icon} size={19} color={danger ? C.err : C.gold} />
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  cat: { color: C.saffron, fontSize: 13, fontWeight: '700', letterSpacing: 0.6, textTransform: 'uppercase' },
-  title: { color: C.ink, fontSize: 19, fontWeight: '600', lineHeight: 26 },
-  row: { flexDirection: 'row', gap: 8 },
+  bar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: SP.sm },
+  count: { color: C.gold, fontSize: 13, fontWeight: '700', letterSpacing: 1.2, textTransform: 'uppercase' },
+
+  add: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 50, paddingHorizontal: SP.xl, borderRadius: 999, backgroundColor: C.saffron, alignSelf: 'stretch' },
+  addSmall: { minHeight: 40, paddingHorizontal: SP.lg, alignSelf: 'auto' },
+  addText: { color: '#000', fontSize: 16, fontWeight: '700' },
+
+  empty: { alignItems: 'center', gap: SP.md, paddingVertical: SP.xl * 1.5, paddingHorizontal: SP.lg, marginTop: SP.md, borderRadius: 20, borderWidth: 1, borderColor: C.line, borderStyle: 'dashed', backgroundColor: C.card },
+  emptyIcon: { width: 72, height: 72, borderRadius: 36, backgroundColor: C.soft, borderWidth: 1, borderColor: 'rgba(212,173,85,0.4)', alignItems: 'center', justifyContent: 'center' },
+  emptyTitle: { color: C.ink, fontSize: 19, fontWeight: '700' },
+
+  card: { backgroundColor: C.card, borderColor: C.line, borderWidth: 1, borderRadius: 18, padding: SP.md, gap: SP.md },
+
+  foot: { flexDirection: 'row', alignItems: 'center', gap: SP.sm, paddingTop: SP.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line },
+  icon: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: C.line, alignItems: 'center', justifyContent: 'center' },
 });

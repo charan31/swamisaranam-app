@@ -5,10 +5,12 @@ import { ApiError, api } from '../lib/api';
 import { useT } from '../i18n';
 import type { Event, Pulse } from '../lib/dates';
 import { C, SP } from '../lib/theme';
+import { placesLeft } from '../lib/event-meta';
 
 /**
  * Thumbs up / thumbs down with their counts. Everyone sees the counts. Whoever posted the event sees them without
- * being able to tap. Tapping the chosen answer again clears it.
+ * being able to tap. Tapping the chosen answer again clears it. On a full event (its Swamis limit reached) only
+ * those already coming can keep or clear their answer; the others see the thumbs up greyed out.
  */
 export function EventPulse({ event, onChange }: { event: Event; onChange: (p: Pulse) => void }) {
   const { t } = useT();
@@ -32,10 +34,12 @@ export function EventPulse({ event, onChange }: { event: Event; onChange: (p: Pu
     }
   };
 
+  const full = placesLeft(event) === 0;
   const pill = (interested: boolean) => {
     const on = event.myResponse === (interested ? 'INTERESTED' : 'NOT_INTERESTED');
+    const shut = interested && full && !on;
     const count = interested ? event.interested : event.notInterested;
-    const label = `${interested ? t.interested : t.notInterested}: ${count}`;
+    const label = `${interested ? t.interested : t.notInterested}: ${count}${shut ? `, ${t.evFull}` : ''}`;
     const icon = interested ? (on ? 'thumbs-up' : 'thumbs-up-outline') : on ? 'thumbs-down' : 'thumbs-down-outline';
     const body = (
       <>
@@ -43,9 +47,9 @@ export function EventPulse({ event, onChange }: { event: Event; onChange: (p: Pu
         <Text style={[styles.count, on && { color: '#000' }]}>{count}</Text>
       </>
     );
-    if (event.own) {
+    if (event.own || shut) {
       return (
-        <View accessible accessibilityLabel={label} style={[styles.pill, styles.still]}>
+        <View accessible accessibilityLabel={label} style={[styles.pill, styles.still, shut && { opacity: 0.45 }]}>
           {body}
         </View>
       );

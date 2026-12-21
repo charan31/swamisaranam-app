@@ -1,47 +1,34 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
+import { useAuth } from '../lib/auth';
+import { CityField } from '../components/CityField';
 import { router } from 'expo-router';
 import { ApiError, api } from '../lib/api';
 import { useT } from '../i18n';
+import { GuruCodeField } from '../components/GuruCodeField';
 import { ALL_SHARED, SHARE_KEYS, shareLabel, type GuruCard, type Share } from '../lib/profile';
 import { GuruProfileCard } from '../components/GuruProfileCard';
-import { BackBtn, Btn, Card, ErrorText, Field, H1, Label, Screen, Segments, Sub, SwitchRow } from '../components/ui';
+import { BackBtn, Btn, Card, ErrorText, H1, Label, Screen, Segments, Sub, SwitchRow } from '../components/ui';
 import { C, SP } from '../lib/theme';
 
 const RADII = [5, 10, 25, 50, 100];
-type Place = { id: string; name: string; district: string; state: string };
 
 /** Find a Guruswami by code or near a place, choose what to share, and ask to join. */
 export default function JoinGuru() {
   const { t } = useT();
+  const { me } = useAuth();
   const [mode, setMode] = useState<'code' | 'near'>('code');
   const [code, setCode] = useState('');
   const [notFound, setNotFound] = useState(false);
-  const [place, setPlace] = useState('');
-  const [suggest, setSuggest] = useState<Place[]>([]);
+  // Near me starts from the Swami's own profile city. Any other city can be picked from the suggestions.
+  const [place, setPlace] = useState(me?.city ?? '');
+  const [placeId, setPlaceId] = useState<string | null>(me?.placeId ?? null);
   const [radius, setRadius] = useState(25);
   const [results, setResults] = useState<{ origin: string; km: number; list: GuruCard[] } | null>(null);
   const [picked, setPicked] = useState<GuruCard | null>(null);
   const [share, setShare] = useState<Share>(ALL_SHARED);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-
-  const chosenPlace = useRef(''); // a suggestion the Swami tapped; no need to suggest it again
-
-  // Place names as the Swami types, from the same list the search uses.
-  useEffect(() => {
-    const q = place.trim();
-    if (mode !== 'near' || q.length < 2 || q === chosenPlace.current) {
-      setSuggest([]);
-      return;
-    }
-    const h = setTimeout(() => {
-      api<Place[]>('GET', `/places?q=${encodeURIComponent(q)}`)
-        .then(setSuggest)
-        .catch(() => setSuggest([]));
-    }, 250);
-    return () => clearTimeout(h);
-  }, [place, mode]);
 
   const findByCode = async () => {
     const c = code.trim().toUpperCase();
@@ -58,14 +45,14 @@ export default function JoinGuru() {
       setBusy(false);
     }
   };
-  const search = async () => {
+  const search = async (km = radius, id = placeId) => {
     const q = place.trim();
-    if (q.length < 2) return;
+    if (!id && q.length < 2) return;
     setBusy(true);
     setErr('');
-    setSuggest([]);
     try {
-      const r = await api<{ origin: { name: string }; radiusKm: number; results: GuruCard[] }>('GET', `/gurus/nearby?place=${encodeURIComponent(q)}&radiusKm=${radius}`);
+      const where = id ? `placeId=${id}` : `place=${encodeURIComponent(q)}`;
+      const r = await api<{ origin: { name: string }; radiusKm: number; results: GuruCard[] }>('GET', `/gurus/nearby?${where}&radiusKm=${km}`);
       setResults({ origin: r.origin.name, km: r.radiusKm, list: r.results });
     } catch (e) {
       setResults(null);
@@ -118,6 +105,8 @@ export default function JoinGuru() {
         onChange={(m) => {
           setMode(m);
           setErr('');
+          // With a city already known, show the Guruswamis near it at once.
+          if (m === 'near' && !results && (placeId || place.trim().length >= 2)) search();
         }}
         options={[
           { id: 'code', label: t.byCode },
@@ -128,8 +117,8 @@ export default function JoinGuru() {
         <>
           <Sub>{t.enterCodeSub}</Sub>
           <Card>
-            <Field label={t.guruCode} value={code} onChangeText={setCode} autoCapitalize="characters" autoCorrect={false} placeholder="AYY-XXXXXX" maxLength={20} onSubmitEditing={findByCode} returnKeyType="search" />
-            <Btn title={t.find} onPress={findByCode} loading={busy} disabled={!code.trim()} />
+            <GuruCodeField label={t.guruCode} value={code} onChange={setCode} onSubmit={findByCode} />
+            <Btn title={t.find} onPress={findByCode} loading={busy} disabled={code.length < 8} />
           </Card>
           {notFound && <Text style={styles.warn}>{t.notFoundCode}</Text>}
         </>
@@ -137,16 +126,27 @@ export default function JoinGuru() {
         <>
           <Sub>{t.nearSub}</Sub>
           <Card>
-            <Field label={t.cityArea} value={place} onChangeText={setPlace} autoCorrect={false} maxLength={80} onSubmitEditing={search} returnKeyType="search" />
-            {suggest.map((s) => (
-              <Pressable key={s.id} accessibilityRole="button" onPress={() => { chosenPlace.current = s.name; setPlace(s.name); setSuggest([]); }} style={styles.suggest}>
-                <Text style={styles.body}>{s.name}</Text>
-                <Sub style={{ fontSize: 13 }}>{[s.district, s.state].filter(Boolean).join(', ')}</Sub>
-              </Pressable>
-            ))}
+            <CityField
+              label={t.cityArea}
+              value={place}
+              placeId={placeId}
+              onChange={(c, id) => {
+                setPlace(c);
+                setPlaceId(id);
+                if (id) search(radius, id); // a picked city searches straight away
+              }}
+            />
             <Label>{t.within}</Label>
-            <Segments label={t.within} value={radius} onChange={setRadius} options={RADII.map((r) => ({ id: r, label: `${r} km` }))} />
-            <Btn title={t.search} onPress={search} loading={busy} disabled={place.trim().length < 2} />
+            <Segments
+              label={t.within}
+              value={radius}
+              onChange={(r) => {
+                setRadius(r);
+                if (results) search(r);
+              }}
+              options={RADII.map((r) => ({ id: r, label: `${r} km` }))}
+            />
+            <Btn title={t.search} onPress={() => search()} loading={busy} disabled={!placeId && place.trim().length < 2} />
           </Card>
           {results && (
             <>
@@ -175,10 +175,8 @@ export default function JoinGuru() {
 
 const styles = StyleSheet.create({
   cardTitle: { color: C.ink, fontSize: 17, fontWeight: '700' },
-  body: { color: C.ink, fontSize: 16 },
   warn: { color: C.warn, fontSize: 15, fontWeight: '600' },
   section: { color: C.muted, fontSize: 13, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', marginTop: SP.sm },
-  suggest: { minHeight: 48, justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: C.line },
   result: { backgroundColor: C.card, borderColor: C.line, borderWidth: 1, borderRadius: 16, padding: SP.lg, gap: 4 },
   verified: { color: C.gold, fontSize: 13, fontWeight: '600' },
 });

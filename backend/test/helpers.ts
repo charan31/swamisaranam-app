@@ -39,6 +39,7 @@ export async function makeAdmin(c: Ctx, phone: string) {
 /** Walks the real flow: apply, then an admin approves. Returns the Guruswami and the code. */
 export async function makeGuru(c: Ctx, admin: Who, phone: string, name: string) {
   const w = await login(c, phone, name);
+  await c.http().patch('/v1/me').set(auth(w)).send({ priorDeekshas: 5 }).expect(200); // the minimum to apply
   await c.http().post('/v1/guru/applications').set(auth(w)).send({ fullName: name, location: 'Guntur', deekshaCount: 25, pilgrimageCount: 20, experience: 'Guided Mandala groups for many years.' }).expect(201);
   const apps = await c.http().get('/v1/admin/applications?status=SUBMITTED').set(auth(admin)).expect(200);
   const a = apps.body.find((x: any) => x.fullName === name);

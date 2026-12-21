@@ -24,7 +24,7 @@ export type Summary = {
 
 export type Member = GuruLink & { share: Share; summary: Summary | null };
 
-export type Notif = { id: string; type: 'POOJA_DONE' | 'NIYAMAM_DONE' | 'DEEKSHA_STARTED' | 'JOIN_REQUEST'; text: string; createdAt: string; read: boolean };
+export type Notif = { id: string; type: 'POOJA_DONE' | 'NIYAMAM_DONE' | 'DEEKSHA_STARTED' | 'JOIN_REQUEST' | 'EVENT_POSTED' | 'JOIN_ACCEPTED' | 'JOIN_DECLINED'; text: string; createdAt: string; read: boolean };
 
 export type IrumudiList = { shared: boolean; note?: string; updatedAt?: string; items: { id: string; text: string }[] };
 

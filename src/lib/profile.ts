@@ -1,3 +1,4 @@
+import { swamyStage } from './swamy-stage';
 import type { Locale } from '../i18n';
 import { fromDay } from './dates';
 
@@ -25,23 +26,23 @@ export type Association = { id: string; status: 'PENDING' | 'ACTIVE'; guru: { co
 /** A Guruswami's public card, from /gurus/lookup and /gurus/nearby. */
 export type GuruCard = { code: string; name: string; location: string; intro: string; pilgrimages?: number; sinceYear?: number; members?: number; autoApprove: boolean; withinKm?: number };
 
-export const SHARE_KEYS: (keyof Share)[] = ['deeksha', 'pooja', 'niyamam', 'irumudi', 'history'];
+/** What a Swami can share. Daily pooja is no longer separate: Ushahkala and Sandhyakala Pooja are shared as Niyamalu. */
+export const SHARE_KEYS: (keyof Share)[] = ['deeksha', 'niyamam', 'irumudi', 'history'];
 export const ALL_SHARED: Share = { deeksha: true, pooja: true, niyamam: true, irumudi: true, history: true };
 export const shareLabel = (t: Locale, k: keyof Share): [string, string] =>
   ({
     deeksha: [t.shDeeksha, t.shDeekshaSub],
-    pooja: [t.shPooja, t.shPoojaSub],
+    pooja: ['', ''],
     niyamam: [t.shNia, t.shNiaSub],
     irumudi: [t.shIrumudi, t.shIrumudiSub],
     history: [t.shHistory, t.shHistorySub],
   })[k] as [string, string];
 
-/** Starting practices for a new Deeksha; the first five start ticked. Sample practices, not reviewed content. */
-export const NIYAMALU_CHOICES = ['Dawn bath and pooja', 'Black dress', 'Evening bhajan', 'Sattvic food only', 'No footwear', 'Daily Saranam chanting'];
+/** Starting practices for a new Deeksha, all ticked. The Swami can untick any and add their own. */
+export const NIYAMALU_CHOICES = ['Ushahkala Pooja', 'Sandhyakala Pooja', 'Saranu Ghosha Chanting', 'Sattvic food only'];
 
-// Titles for a Deeksha number come from the language file (t.titles). Only the first two are given; others are
-// added after a religious content reviewer checks them.
-export const titleFor = (n: number, t: Locale): string | null => t.titles[n] ?? null;
+/** The Swamy title for a Deeksha number, from the 18-year cycle (see lib/swamy-stage). */
+export const titleFor = (n: number, t: Locale): string | null => (n >= 1 ? swamyStage(n, t).title : null);
 /** The title to show: what the record carries, else the title for its number, else Swami. */
 export const recTitle = (r: { title: string; number: number }, t: Locale) => r.title || titleFor(r.number, t) || t.swami;
 /** Every Deeksha so far, the active one included. */

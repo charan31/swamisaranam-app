@@ -83,15 +83,12 @@ export default function GuruMember() {
             <KV k={t.swamiTitle} v={d.title || titleFor(d.number, t) || t.swami} />
             <KV k={t.startDate} v={fmtDay(d.startDate, t)} />
             <KV k={t.day} v={d.dayNumber} />
-            {!!d.yatraDate && <KV k={t.sabarimala} v={fmtDay(d.yatraDate, t)} />}
+            {!!d.yatraDate && <KV k={t.sabarimalaDate} v={fmtDay(d.yatraDate, t)} />}
           </>
         ) : (
           <Sub style={{ fontSize: 14 }}>{t.noActiveDeeksha}</Sub>
         )}
       </Card>
-
-      <Text style={styles.h2}>{t.poojaToday}</Text>
-      <Card>{!share?.pooja ? hidden : <KV k={t.poojaToday} v={s?.poojaToday ? t.done : t.notYet} />}</Card>
 
       <Text style={styles.h2}>{t.shNia}</Text>
       <Card>

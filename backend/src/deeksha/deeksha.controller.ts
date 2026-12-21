@@ -2,28 +2,16 @@ import { BadRequestException, Body, ConflictException, Controller, Delete, Get, 
 import { ArrayMaxSize, IsArray, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { PrismaService } from '../prisma.service';
 import { AuthUser, CurrentUser } from '../common/auth';
+import { applyGuruNiyamalu, cleanList, mandatedFor, withMandated } from '../common/guru-niyamalu';
+import { closeOpenTag, endOtherLinks, tagLinkedGuru } from '../common/guru-link';
 import { daysBetween, fromDate, isDay, todayIST, toDate } from '../common/dates';
 import { NotifyService } from '../common/notify.service';
+import { normaliseGuruCode } from '../common/guru-code';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Starting list for a new Deeksha. These are editable sample practices, not reviewed religious content. */
-export const DEFAULT_NIYAMALU = ['Dawn bath and pooja', 'Black dress', 'Evening bhajan', 'Sattvic food only', 'No footwear'];
-
-/** Trims, drops blanks and repeats (ignoring case), and keeps the order. */
-function cleanList(items: string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of items) {
-    const t = raw.trim().replace(/\s+/g, ' ');
-    const k = t.toLowerCase();
-    if (t && !seen.has(k)) {
-      seen.add(k);
-      out.push(t);
-    }
-  }
-  return out;
-}
+/** Starting list for a new Deeksha. The app offers these first, all ticked; the Swami can untick or add. */
+export const DEFAULT_NIYAMALU = ['Ushahkala Pooja', 'Sandhyakala Pooja', 'Saranu Ghosha Chanting', 'Sattvic food only'];
 
 class StartDto {
   @IsOptional() @Matches(DAY) startDate?: string;
@@ -102,14 +90,18 @@ export class DeekshaController {
     if (b.yatraDate && (!isDay(b.yatraDate) || b.yatraDate < startDate)) throw new BadRequestException('Yatra date must be on or after the start date.');
     const last = await this.prisma.deekshaRecord.findFirst({ where: { userId: cu.id }, orderBy: { sequence: 'desc' } });
     if (last?.status === 'ACTIVE') throw new ConflictException('You already have an active Deeksha.');
-    const chosen = b.niyamalu ? cleanList(b.niyamalu) : [];
+    let chosen = b.niyamalu ? cleanList(b.niyamalu) : [];
     if (chosen.length === 0) chosen.push(...DEFAULT_NIYAMALU);
+    // The practices set by the Swami's Guruswami are always part of the Deeksha, first in the list.
+    chosen = withMandated(await mandatedFor(this.prisma, cu.id), chosen).slice(0, 50);
     const prior = (await this.prisma.user.findUniqueOrThrow({ where: { id: cu.id }, select: { priorDeekshas: true } })).priorDeekshas;
     try {
       const rec = await this.prisma.deekshaRecord.create({
         data: { userId: cu.id, sequence: (last?.sequence ?? 0) + 1, title: b.title ?? '', startDate: toDate(startDate), yatraDate: b.yatraDate ? toDate(b.yatraDate) : null, notes: b.notes ?? '', niyamalu: chosen },
       });
       await this.notify.toGurus(cu.id, 'DEEKSHA_STARTED', (n) => `${n} started Deeksha ${prior + rec.sequence}`);
+      // The Guruswami in Profile is this Deeksha's Guruswami from its first day.
+      await tagLinkedGuru(this.prisma, cu.id);
     } catch (e: any) {
       if (e?.code === 'P2002') throw new ConflictException('You already have an active Deeksha.');
       throw e;
@@ -146,8 +138,11 @@ export class DeekshaController {
   }
 
   /**
-   * Tags a Guruswami on one Deeksha. Each Deeksha has its own tags and the tag can change during the Deeksha.
-   * A tag is a label only. It does not create an association and gives the Guruswami no access to anything.
+   * Sets the Guruswami of a Deeksha. On the current Deeksha this is the Swami's Guruswami, the same as in Profile
+   * (see common/guru-link): a Guruswami on the app becomes the Swami's linked Guruswami (a join request, or joined at
+   * once if they approve automatically), and the tag follows once the link is ACTIVE. Any other Guruswami link ends.
+   * A Guruswami who is not on the app is a tag only, and also ends the link to a Guruswami on the app.
+   * On a completed Deeksha the tag is a label for its history and changes no link.
    */
   @Post('deeksha/:id/guru-tag')
   async tag(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() b: TagDto) {
@@ -159,18 +154,36 @@ export class DeekshaController {
     let guruUserId: string | null = null;
     let guruName = (b.guruName ?? '').trim();
     if (b.guruCode) {
-      const g = await this.prisma.guruProfile.findFirst({ where: { code: b.guruCode.trim().toUpperCase(), active: true, user: { status: 'ACTIVE' } }, include: { user: { select: { id: true, displayName: true } } } });
-      if (!g) throw new NotFoundException('No verified Guruswami with that code.');
+      const g = await this.prisma.guruProfile.findFirst({ where: { code: normaliseGuruCode(b.guruCode), active: true, user: { status: 'ACTIVE' } }, include: { user: { select: { id: true, displayName: true } } } });
+      if (!g) throw new NotFoundException('No verified Guru Swamy with that code.');
       guruUserId = g.userId;
-      guruName = g.user.displayName || guruName || 'Guruswami';
+      guruName = g.user.displayName || guruName || 'Guru Swamy';
+      if (r.status === 'ACTIVE') {
+        let link = await this.prisma.association.findFirst({ where: { swamiId: cu.id, guruId: g.userId, status: { in: ['PENDING', 'ACTIVE'] } } });
+        if (!link) {
+          // The same as joining from Profile, with everything shared; the Swami can change sharing under My Guruswami.
+          link = await this.prisma.association.create({
+            data: { swamiId: cu.id, guruId: g.userId, via: 'CODE', status: g.autoApprove ? 'ACTIVE' : 'PENDING', decidedAt: g.autoApprove ? new Date() : null, shareDeeksha: true, sharePooja: true, shareNiyamam: true, shareIrumudi: true, shareHistory: true },
+          });
+          await this.notify.joinRequest(cu.id, g.userId, link.status === 'ACTIVE');
+          if (link.status === 'ACTIVE') await applyGuruNiyamalu(this.prisma, cu.id);
+        }
+        // Tag first, so the earlier Guruswami's tag closes on the chosen date. A request waiting for the Guruswami
+        // is tagged when they accept it; until then the earlier tag closes today, with the earlier link.
+        if (link.status === 'ACTIVE') await tagLinkedGuru(this.prisma, cu.id, from);
+        await endOtherLinks(this.prisma, cu.id, g.userId);
+        return this.view(cu.id);
+      }
     }
-    if (!guruName) throw new BadRequestException('Give the Guruswami name.');
+    if (!guruName) throw new BadRequestException('Give the Guru Swamy name.');
     const open = await this.prisma.deekshaGuruTag.findFirst({ where: { deekshaId: id, toDate: null } });
     if (open && fromDate(open.fromDate)! > from) throw new BadRequestException('The new tag cannot start before the current one.');
     await this.prisma.$transaction([
       this.prisma.deekshaGuruTag.updateMany({ where: { deekshaId: id, toDate: null }, data: { toDate: toDate(from) } }),
       this.prisma.deekshaGuruTag.create({ data: { deekshaId: id, guruUserId, guruName, fromDate: toDate(from) } }),
     ]);
+    // A Guruswami not on the app replaces the linked one on the current Deeksha, so that link ends too.
+    if (r.status === 'ACTIVE') await endOtherLinks(this.prisma, cu.id, null);
     return this.view(cu.id);
   }
 
@@ -178,8 +191,16 @@ export class DeekshaController {
   async untag(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
     const r = await this.own(cu.id, id);
     const end = r.endDate ? fromDate(r.endDate)! : todayIST();
+    // On the current Deeksha, removing a Guruswami on the app also ends the link to them in Profile.
+    if (r.status === 'ACTIVE') {
+      const open = await this.prisma.deekshaGuruTag.findFirst({ where: { deekshaId: id, toDate: null } });
+      if (!open) throw new NotFoundException('There is no current Guru Swamy tag.');
+      if (open.guruUserId) await endOtherLinks(this.prisma, cu.id, null);
+      await closeOpenTag(this.prisma, id);
+      return this.view(cu.id);
+    }
     const res = await this.prisma.deekshaGuruTag.updateMany({ where: { deekshaId: id, toDate: null }, data: { toDate: toDate(end) } });
-    if (!res.count) throw new NotFoundException('There is no current Guruswami tag.');
+    if (!res.count) throw new NotFoundException('There is no current Guru Swamy tag.');
     return this.view(cu.id);
   }
 
@@ -190,12 +211,14 @@ export class DeekshaController {
     return { day, done: !!r };
   }
 
-  /** Marks today's daily pooja done. Repeating it changes nothing and sends no second notification. */
+  /**
+   * Marks today's daily pooja done, kept for older app versions. It sends no notification: daily pooja is tracked
+   * as Niyamalu (Ushahkala and Sandhyakala Pooja), and the Guruswami hears about it through NIYAMAM_DONE.
+   */
   @Put('pooja/today')
   async poojaDone(@CurrentUser() cu: AuthUser, @Body() _b: PoojaDto) {
     const day = todayIST();
-    const res = await this.prisma.poojaDay.createMany({ data: [{ userId: cu.id, day: toDate(day) }], skipDuplicates: true });
-    if (res.count === 1) await this.notify.toGurus(cu.id, 'POOJA_DONE', (n) => `${n} completed today’s daily pooja`);
+    await this.prisma.poojaDay.createMany({ data: [{ userId: cu.id, day: toDate(day) }], skipDuplicates: true });
     return { day, done: true };
   }
 
@@ -204,7 +227,8 @@ export class DeekshaController {
   async setNiyamalu(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() b: NiyamaluDto) {
     const r = await this.own(cu.id, id);
     if (r.status !== 'ACTIVE') throw new ConflictException('Only your current Deeksha can be edited.');
-    const items = cleanList(b.items);
+    // A practice the Swami's Guruswami set cannot be dropped: it is put back.
+    const items = withMandated(await mandatedFor(this.prisma, cu.id), cleanList(b.items)).slice(0, 50);
     if (items.length === 0) throw new BadRequestException('Keep at least one practice.');
     const day = toDate(todayIST());
     await this.prisma.$transaction(async (tx) => {

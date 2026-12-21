@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Animated, ImageBackground, Platform, Pressable, Share, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -7,22 +7,23 @@ import { ApiError, api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { useT } from '../../i18n';
 import { AppBar, APP_BAR_H } from '../../components/AppBar';
+import { StageBadge } from '../../components/StageBadge';
 import { Backdrop } from '../../components/Backdrop';
+import { EventCategoryChip, EventInfo } from '../../components/EventInfo';
 import { EventPulse } from '../../components/EventPulse';
 import { DeekshaCard, type ActiveDeeksha } from '../../components/DeekshaCard';
 import { Btn, Card, Chip, ErrorText, H1, Screen, Sub } from '../../components/ui';
 import { C, SP } from '../../lib/theme';
-import { dayMonth, eventWhereNear, formatEventTime, type Event } from '../../lib/dates';
+import { dayMonth, daysUntil, eventWhereNear, formatEventTime, todayLocal, type Event } from '../../lib/dates';
+import { nextOpening, openToday, upcomingDates } from '../../lib/sabarimala-calendar';
+import { LiveDot } from '../../components/LiveDot';
+import { SaranamCard } from '../../components/SaranamCard';
 
-type Item = { id: string; category: string; titleTe: string; titleEn: string; textTe: string; textEn: string; transliteration: string; meaningTe: string; source: string };
-type Today = { date: string; festival: string | null; items: Record<string, Item | null> };
-/** A date in the Sabarimala Ayyappa temple calendar. Entered by an administrator. */
-type CalDay = { day: string; name: string; nameTe: string };
-
-const ORDER = ['SARANAM', 'STORY'];
+// From the server's daily content only the festival name is used; the Saranu Ghosha tile is built in.
+type Today = { date: string; festival: string | null };
 
 export default function Home() {
-  const { me, signOut } = useAuth();
+  const { me } = useAuth();
   const [data, setData] = useState<Today | null>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -30,9 +31,8 @@ export default function Home() {
   const [deeksha, setDeeksha] = useState<ActiveDeeksha | null>(null);
   // True once the server said there is no active Deeksha, so Home can offer to start one.
   const [noDeeksha, setNoDeeksha] = useState(false);
+  const [nextN, setNextN] = useState(1);
   const [doneItems, setDoneItems] = useState<string[]>([]);
-  const [poojaDone, setPoojaDone] = useState(false);
-  const [cal, setCal] = useState<CalDay[]>([]);
   const [events, setEvents] = useState<Event[]>([]);
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -41,7 +41,7 @@ export default function Home() {
   const spacer = Math.max(0, bgH - insets.top - SP.lg - APP_BAR_H - 72); // keeps the greeting on the lower part of the picture
   // Drives the ribbon behind the app name: none at the top of the page, frosted once it scrolls.
   const scrollY = useRef(new Animated.Value(0)).current;
-  const { t, te } = useT();
+  const { t } = useT();
 
   // One load at a time: the first-load effect and the focus effect can both fire on mount.
   const loading = useRef(false);
@@ -49,19 +49,17 @@ export default function Home() {
     if (loading.current) return;
     loading.current = true;
     setBusy(true);
-    // The calendar loads on its own, so a failure there never hides today's content.
-    api<CalDay[]>('GET', '/calendar/upcoming').then(setCal, () => {});
     api<Event[]>('GET', '/community/events?limit=3').then(setEvents, () => {});
     try {
       const d = await api<Today>('GET', '/content/today');
       setData(d);
       setErr('');
       try {
-        const g = await api<{ active: ActiveDeeksha | null }>('GET', '/deeksha');
+        const g = await api<{ active: ActiveDeeksha | null; priorDeekshas: number; records: unknown[] }>('GET', '/deeksha');
+        // The Deeksha the Swami would start next, for its title on the Start card.
+        setNextN(g.priorDeekshas + g.records.length + 1);
         if (g.active) {
-          const [n, p] = await Promise.all([api<{ doneItems: string[] }>('GET', '/niyamam/today'), api<{ done: boolean }>('GET', '/pooja/today')]);
-          setDoneItems(n.doneItems);
-          setPoojaDone(p.done);
+          setDoneItems((await api<{ doneItems: string[] }>('GET', '/niyamam/today')).doneItems);
         }
         setDeeksha(g.active);
         setNoDeeksha(!g.active);
@@ -87,13 +85,15 @@ export default function Home() {
     }, [load]),
   );
 
-  const items = data ? ORDER.map((k) => data.items[k]).filter((x): x is Item => !!x) : [];
+  const today = todayLocal();
+  const nextDates = upcomingDates(today, 3);
+  const openNow = openToday(today);
+  const opensOn = openNow ? undefined : nextOpening(today);
 
   // Quick links as one list.
   const links: { key: string; icon: React.ComponentProps<typeof Ionicons>['name']; title: string; sub: string; go: () => void }[] = [
     { key: 'pooja', icon: 'flame-outline', title: t.dailyPooja, sub: t.dailyPoojaSub, go: () => router.push('/pooja') },
     { key: 'deeksha', icon: 'book-outline', title: t.deekshaRules, sub: t.deekshaSub, go: () => router.push('/deeksha') },
-    { key: 'sabarimala', icon: 'calendar-outline', title: t.sabarimalaCal, sub: t.sabarimalaCalHome, go: () => router.push('/sabarimala-calendar') },
   ];
   const shortcuts = (
     <View key="shortcuts" style={styles.list}>
@@ -121,18 +121,10 @@ export default function Home() {
   // Without one, Today's Saranam leads and the shortcuts follow it.
   const top = (
     <React.Fragment key="top">
-      {deeksha && <DeekshaCard tagLink deeksha={deeksha} doneItems={doneItems} poojaDone={poojaDone} onDoneItems={setDoneItems} onPoojaDone={() => setPoojaDone(true)} />}
+      {deeksha && <DeekshaCard tagLink openOnPress deeksha={deeksha} doneItems={doneItems} onDoneItems={setDoneItems} />}
       {shortcuts}
     </React.Fragment>
   );
-  const hasHero = items.some((x) => x.category === 'SARANAM');
-  const card = (it: Item, i: number) => (
-    <React.Fragment key={it.id}>
-      <ContentCard item={it} hero={it.category === 'SARANAM'} te={te} first={i === 0} />
-      {it.category === 'SARANAM' && !deeksha && top}
-    </React.Fragment>
-  );
-
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
       {/* The bottom of the picture fades into the page, behind the welcome line. */}
@@ -148,118 +140,81 @@ export default function Home() {
       <H1>{t.welcome}{me?.displayName ? `, ${me.displayName}` : ''}</H1>
       {!!data?.festival && <Chip text={data.festival} tone="gold" />}
       <ErrorText>{err}</ErrorText>
-      {data && items.length === 0 && (
-        <Card>
-          <Sub>{t.noContent}</Sub>
-        </Card>
-      )}
       {noDeeksha && me?.role !== 'ADMIN' && (
         <Card style={{ borderColor: C.gold }}>
           <Text style={styles.cat}>{t.deeksha}</Text>
           <Text style={styles.title}>{t.startDeekshaQ}</Text>
           <Sub>{t.startDeekshaHome}</Sub>
+          <StageBadge n={nextN} label={t.nextDeeksha} />
           <Btn title={t.startDeeksha} onPress={() => router.push('/start-deeksha')} />
         </Card>
       )}
-      {(deeksha ? true : !hasHero && (!!data || !!err)) && top}
-      {items.filter((it) => it.category !== 'STORY').map(card)}
-      {cal.length > 0 && (
-        <Card>
-          <Text style={styles.cat}>{t.calendar}</Text>
-          <Sub>{t.calendarSub}</Sub>
-          {cal.map((f) => (
-            <View key={f.day} style={styles.calRow}>
-              <Text style={styles.calDate}>{dayMonth(f.day, t)}</Text>
-              <Text style={styles.calName}>{te ? f.nameTe || f.name : f.name}</Text>
+      {deeksha && top}
+      <SaranamCard />
+      {!deeksha && top}
+      {/* The next Sabarimala dates, from the same built-in calendar as the Sabarimala Calendar page. */}
+      <Pressable accessibilityRole="button" accessibilityLabel={`${t.sabarimalaCal}. ${t.fullCalendar}`} onPress={() => router.push('/sabarimala-calendar')}>
+        {({ pressed }) => (
+          <Card style={pressed ? { opacity: 0.85 } : undefined}>
+            <Text style={styles.cat}>{t.sabarimalaCal}</Text>
+            <Sub>{t.sabarimalaCalHome}</Sub>
+            {openNow ? (
+              <View style={styles.openRow}>
+                <LiveDot />
+                <Text style={styles.openText}>{t.openNow} · {t.cal.names[openNow.name]}</Text>
+              </View>
+            ) : (
+              <View style={styles.openRow}>
+                <LiveDot color={C.err} still />
+                <Text style={[styles.openText, { color: C.err }]}>
+                  {t.templeClosed}
+                  {opensOn ? ` · ${t.opensIn(daysUntil(opensOn))}` : ''}
+                </Text>
+              </View>
+            )}
+            {nextDates.map((e) => {
+              const n = daysUntil(e.start);
+              return (
+                <View key={`${e.start}-${e.name}`} style={styles.calRow}>
+                  <Text style={styles.calDate}>{dayMonth(e.start, t)}</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.calName}>{t.cal.names[e.name]}</Text>
+                    {n <= 30 && <Text style={styles.src}>{t.inDays(n)}</Text>}
+                  </View>
+                </View>
+              );
+            })}
+            <View style={styles.more}>
+              <Text style={styles.moreText}>{t.fullCalendar}</Text>
+              <Ionicons name="chevron-forward" size={16} color={C.saffron} />
             </View>
-          ))}
-        </Card>
-      )}
+          </Card>
+        )}
+      </Pressable>
       {(events.length > 0 || me?.role === 'ADMIN') && (
         <Card>
           <Text style={styles.cat}>{t.upcomingEvents}</Text>
           {events.length === 0 && <Sub>{t.noEvents}</Sub>}
           {events.map((e) => (
             <View key={e.id} style={styles.evRow}>
+              <EventCategoryChip event={e} />
               <Text style={styles.title}>{e.title}</Text>
               <Sub>{e.startsAt ? formatEventTime(e.startsAt, e.allDay, t) : e.when || t.dateTbc}</Sub>
               <Sub>{eventWhereNear(e, t)}</Sub>
-              {e.by === 'GURU' && !!e.guru && <Text style={styles.src}>{t.fromGuru(e.guru)}</Text>}
+              {e.by !== 'ADMIN' && !!e.guru && <Text style={styles.src}>{t.fromGuru(e.guru)}</Text>}
+              <EventInfo event={e} compact />
               <EventPulse event={e} onChange={(p) => setEvents((list) => list.map((x) => (x.id === p.id ? { ...x, ...p } : x)))} />
             </View>
           ))}
           {me?.role === 'ADMIN' && <Btn title={t.manageEvents} kind="ghost" onPress={() => router.push('/manage-events')} />}
         </Card>
       )}
-      {/* The story sits at the bottom, below the calendar and events. */}
-      {items.filter((it) => it.category === 'STORY').map(card)}
-      <Card>
-        <Text style={styles.cat}>{t.account}</Text>
-        <Text style={styles.title}>{me?.displayName}{me?.city ? ` · ${me.city}` : ''}</Text>
-        <Sub>{me?.phone}{me?.role && me.role !== 'SWAMI' ? ` · ${me.role === 'ADMIN' ? t.administrator : t.guruswami}` : ''}</Sub>
-        <Btn title={t.signOut} kind="ghost" onPress={() => Alert.alert(t.signOutTitle, t.signOutBody, [{ text: t.cancel, style: 'cancel' }, { text: t.signOut, style: 'destructive', onPress: () => signOut() }])} />
-      </Card>
     </Screen>
       <AppBar scrollY={scrollY} />
     </View>
   );
 }
 
-function ContentCard({ item, hero, te }: { item: Item; hero: boolean; te: boolean; first: boolean }) {
-  const { t } = useT();
-  const LABEL: Record<string, string> = { SARANAM: t.saranam, STORY: t.story };
-  const [open, setOpen] = useState(hero);
-  const title = (te ? item.titleTe || item.titleEn : item.titleEn || item.titleTe) || '';
-  const text = (te ? item.textTe || item.textEn : item.textEn || item.textTe) || '';
-  const [counted, setCounted] = useState(false);
-
-  const expand = () => {
-    setOpen((o) => !o);
-    if (!counted) {
-      setCounted(true);
-      api('POST', `/content/${item.id}/engage`, { kind: 'READ' }).catch(() => {});
-    }
-  };
-  const share = async () => {
-    try {
-      const r = await Share.share({ message: [title, text].filter(Boolean).join('\n\n') });
-      if (r.action === Share.sharedAction) api('POST', `/content/${item.id}/engage`, { kind: 'SHARE' }).catch(() => {});
-    } catch {}
-  };
-
-  return (
-    <Card style={hero ? { borderColor: C.gold, backgroundColor: C.soft, overflow: 'hidden' } : undefined}>
-      {hero && (
-        <ImageBackground source={require('../../../assets/images/padinettampadi.jpg')} resizeMode="cover" style={StyleSheet.absoluteFill} imageStyle={{ opacity: 0.55 }}>
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.55)' }]} />
-        </ImageBackground>
-      )}
-      <Text style={styles.cat}>{LABEL[item.category] ?? item.category}</Text>
-      {!!title && <Text style={hero ? styles.heroTitle : styles.title}>{title}</Text>}
-      {open ? (
-        <>
-          <Text style={styles.body}>{text}</Text>
-          {/* Only the chosen language: no transliteration or second-language text alongside it. */}
-          {te && !!item.meaningTe && <Text style={styles.sub}>{item.meaningTe}</Text>}
-        </>
-      ) : (
-        <Text style={styles.body} numberOfLines={2}>
-          {text}
-        </Text>
-      )}
-      <View style={styles.row}>
-        {!hero && (
-          <Pressable accessibilityRole="button" onPress={expand} style={styles.act}>
-            <Text style={styles.actText}>{open ? t.showLess : t.read}</Text>
-          </Pressable>
-        )}
-        <Pressable accessibilityRole="button" accessibilityLabel={t.share} onPress={share} style={[styles.act, styles.iconAct]} hitSlop={4}>
-          <Ionicons name={Platform.OS === 'ios' ? 'share-outline' : 'share-social-outline'} size={22} color={C.saffron} />
-        </Pressable>
-      </View>
-    </Card>
-  );
-}
 
 const styles = StyleSheet.create({
   list: { borderRadius: 14, borderWidth: 1, borderColor: C.gold, backgroundColor: C.card, overflow: 'hidden' },
@@ -270,17 +225,14 @@ const styles = StyleSheet.create({
   shortTitle: { color: C.ink, fontSize: 17, fontWeight: '700' },
   shortSub: { color: C.muted, fontSize: 14, marginTop: 2 },
   cat: { color: C.saffron, fontSize: 13, fontWeight: '700', letterSpacing: 0.6, textTransform: 'uppercase' },
-  heroTitle: { color: C.ink, fontSize: 24, fontWeight: '700', lineHeight: 32 },
   title: { color: C.ink, fontSize: 19, fontWeight: '600', lineHeight: 26 },
-  body: { color: C.ink, fontSize: 17, lineHeight: 28 },
-  sub: { color: C.muted, fontSize: 15, lineHeight: 24 },
   src: { color: C.muted, fontSize: 13 },
-  row: { flexDirection: 'row', gap: SP.sm, marginTop: SP.xs },
   evRow: { borderTopWidth: 1, borderTopColor: C.line, paddingTop: SP.sm, gap: 2 },
   calRow: { flexDirection: 'row', alignItems: 'center', gap: SP.md, minHeight: 44, borderTopWidth: 1, borderTopColor: C.line, paddingTop: SP.sm },
   calDate: { color: C.gold, fontSize: 15, fontWeight: '700', minWidth: 64 },
-  calName: { color: C.ink, fontSize: 17, lineHeight: 24, flex: 1 },
-  act: { minHeight: 44, paddingHorizontal: SP.md, justifyContent: 'center', borderRadius: 12, borderWidth: 1, borderColor: C.line },
-  actText: { color: C.saffron, fontSize: 15, fontWeight: '600' },
-  iconAct: { width: 44, paddingHorizontal: 0, alignItems: 'center' },
+  calName: { color: C.ink, fontSize: 17, lineHeight: 24 },
+  openRow: { flexDirection: 'row', alignItems: 'center', gap: 2, marginLeft: -7 },
+  openText: { flex: 1, color: C.ok, fontSize: 15, fontWeight: '700' },
+  more: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44, borderTopWidth: 1, borderTopColor: C.line, paddingTop: SP.sm },
+  moreText: { color: C.saffron, fontSize: 15, fontWeight: '600' },
 });

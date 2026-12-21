@@ -1,7 +1,8 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
-import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma.service';
+import { NotifyService } from '../common/notify.service';
+import { freeGuruCode } from '../common/guru-code';
 import { AuthUser, CurrentUser, Roles } from '../common/auth';
 import { fromDate, isDay, addDays, todayIST, toDate } from '../common/dates';
 import { CATEGORIES, ContentService } from '../content/content.service';
@@ -9,9 +10,6 @@ import { EventDto, eventData, eventInclude, eventOrder, shapeEvent, shapeEvents,
 import { ContentCategory, ContentStatus, Prisma } from '../generated/prisma/client';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-// No 0, O, 1, I or L, so a code read aloud or typed from a photo is hard to get wrong.
-const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const newCode = () => 'AYY-' + Array.from({ length: 6 }, () => ALPHABET[randomInt(ALPHABET.length)]).join('');
 
 class DecisionDto {
   @IsIn(['APPROVE', 'REJECT', 'MORE_INFO']) decision: 'APPROVE' | 'REJECT' | 'MORE_INFO';
@@ -65,7 +63,7 @@ class FestivalDto {
 @Roles('ADMIN')
 @Controller('admin')
 export class AdminController {
-  constructor(private prisma: PrismaService, private content: ContentService) {}
+  constructor(private prisma: PrismaService, private content: ContentService, private notify: NotifyService) {}
 
   // ---------- Guruswami applications ----------
 
@@ -100,13 +98,15 @@ export class AdminController {
       return { id, status: b.decision === 'REJECT' ? 'REJECTED' : 'MORE_INFO' };
     }
     for (let i = 0; i < 5; i++) {
+      // Picked from the free numbers; two approvals at the same moment could still pick the same one, so retry.
+      const code = await freeGuruCode(this.prisma);
       try {
         await this.prisma.$transaction([
           this.prisma.guruApplication.update({ where: { id }, data: { status: 'APPROVED', decisionNote: (b.note ?? '').trim(), reviewerId: cu.id, reviewedAt: now } }),
           this.prisma.user.update({ where: { id: a.userId }, data: { role: 'GURUSWAMI', displayName: a.fullName } }),
           this.prisma.guruProfile.upsert({
             where: { userId: a.userId },
-            create: { userId: a.userId, code: newCode(), location: a.location, pilgrimageCount: a.pilgrimageCount, firstPilgrimYear: a.firstPilgrimYear, approvedById: cu.id },
+            create: { userId: a.userId, code, location: a.location, pilgrimageCount: a.pilgrimageCount, firstPilgrimYear: a.firstPilgrimYear, approvedById: cu.id },
             update: { active: true, approvedById: cu.id },
           }),
           this.prisma.auditLog.create({ data: { actorId: cu.id, action: 'GURU_APPLICATION_APPROVE', targetType: 'GuruApplication', targetId: id, note: (b.note ?? '').trim() } }),
@@ -134,7 +134,7 @@ export class AdminController {
   @Post('gurus/:userId/deactivate') @HttpCode(200)
   async deactivate(@CurrentUser() cu: AuthUser, @Param('userId', ParseUUIDPipe) userId: string, @Body() b: NoteDto) {
     const r = await this.prisma.guruProfile.updateMany({ where: { userId }, data: { active: false, appearInNearby: false, deactivatedNote: b.note ?? '' } });
-    if (!r.count) throw new NotFoundException('Guruswami not found.');
+    if (!r.count) throw new NotFoundException('Guru Swamy not found.');
     await this.prisma.auditLog.create({ data: { actorId: cu.id, action: 'GURU_DEACTIVATE', targetType: 'User', targetId: userId, note: b.note ?? '' } });
     return { userId, active: false };
   }
@@ -142,7 +142,7 @@ export class AdminController {
   @Post('gurus/:userId/reactivate') @HttpCode(200)
   async reactivate(@CurrentUser() cu: AuthUser, @Param('userId', ParseUUIDPipe) userId: string) {
     const r = await this.prisma.guruProfile.updateMany({ where: { userId }, data: { active: true, deactivatedNote: '' } });
-    if (!r.count) throw new NotFoundException('Guruswami not found.');
+    if (!r.count) throw new NotFoundException('Guru Swamy not found.');
     await this.prisma.auditLog.create({ data: { actorId: cu.id, action: 'GURU_REACTIVATE', targetType: 'User', targetId: userId } });
     return { userId, active: true };
   }
@@ -243,6 +243,7 @@ export class AdminController {
   async addEvent(@CurrentUser() cu: AuthUser, @Body() b: EventDto) {
     const e = await this.prisma.communityEvent.create({ data: { authorId: cu.id, scope: 'ALL', ...(await eventData(this.prisma, b)) }, include: eventInclude });
     await this.prisma.auditLog.create({ data: { actorId: cu.id, action: 'EVENT_CREATE', targetType: 'CommunityEvent', targetId: e.id, note: e.title } });
+    await this.notify.eventPosted({ authorId: cu.id, scope: 'ALL', title: e.title, place: e.place });
     return shapeEvent(e);
   }
 

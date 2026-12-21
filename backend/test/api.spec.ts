@@ -2,6 +2,7 @@ import { auth, boot, Ctx, login, makeAdmin, makeGuru, seed, Who } from './helper
 import { loadConfig } from '../src/common/config';
 import { HttpStatus, NotFoundException } from '@nestjs/common';
 import { GENERIC_ERROR, SafeErrorsFilter } from '../src/common/errors.filter';
+import { GURU_CODE, normaliseGuruCode } from '../src/common/guru-code';
 
 let c: Ctx;
 let admin: Who;
@@ -58,11 +59,11 @@ describe('auth and roles', () => {
     expect((await c.prisma.user.findUnique({ where: { id: w.id } }))!.role).toBe('SWAMI');
   });
 
-  it('keeps Swamis out of admin and Guruswami routes', async () => {
+  it('keeps Swamis out of admin and Guru Swamy routes', async () => {
     const w = await login(c, '9000000013', 'Kiran');
     await c.http().get('/v1/admin/applications').set(auth(w)).expect(403);
     await c.http().get('/v1/guru/associations').set(auth(w)).expect(403);
-    await c.http().get('/v1/guru/notifications').set(auth(w)).expect(403);
+    await c.http().get('/v1/guru/events').set(auth(w)).expect(403);
     await c.http().post('/v1/admin/content').set(auth(w)).send({}).expect(403);
   });
 
@@ -79,11 +80,14 @@ describe('auth and roles', () => {
   });
 });
 
-describe('Guruswami verification', () => {
+describe('Guru Swamy verification', () => {
   it('needs the minimum pilgrimages, then admin approval makes the role', async () => {
     const w = await login(c, '9000000020', 'Venkat');
     const body = { fullName: 'Venkat', location: 'Eluru', deekshaCount: 10, pilgrimageCount: 5, experience: 'Guides a small group at the temple.' };
     await c.http().post('/v1/guru/applications').set(auth(w)).send(body).expect(400);
+    await c.http().post('/v1/guru/applications').set(auth(w)).send({ ...body, pilgrimageCount: 19 }).expect(400); // fewer than 5 Deekshas
+    await c.http().patch('/v1/me').set(auth(w)).send({ priorDeekshas: 4 }).expect(200);
+    await c.http().post('/v1/deeksha').set(auth(w)).send({}).expect(201); // 4 earlier + this one = 5
     await c.http().post('/v1/guru/applications').set(auth(w)).send({ ...body, pilgrimageCount: 19 }).expect(201);
     await c.http().post('/v1/guru/applications').set(auth(w)).send({ ...body, pilgrimageCount: 19 }).expect(409);
     expect((await c.http().get('/v1/me').set(auth(w))).body.role).toBe('SWAMI'); // applying changes nothing
@@ -93,7 +97,7 @@ describe('Guruswami verification', () => {
     await c.http().post(`/v1/admin/applications/${a.id}/decision`).set(auth(w)).send({ decision: 'APPROVE' }).expect(403);
     await c.http().post(`/v1/admin/applications/${a.id}/decision`).set(auth(admin)).send({ decision: 'REJECT' }).expect(400); // needs a reason
     const ok = await c.http().post(`/v1/admin/applications/${a.id}/decision`).set(auth(admin)).send({ decision: 'APPROVE' }).expect(200);
-    expect(ok.body.code).toMatch(/^AYY-[A-HJKMNP-Z2-9]{6}$/);
+    expect(ok.body.code).toMatch(GURU_CODE);
     const me = (await c.http().get('/v1/me').set(auth(w))).body;
     expect(me.role).toBe('GURUSWAMI');
     expect(me.guru.code).toBe(ok.body.code);
@@ -105,6 +109,7 @@ describe('Guruswami verification', () => {
   it('lets an applicant resubmit after a rejection with a reason', async () => {
     const w = await login(c, '9000000021', 'Sita Ram');
     const body = { fullName: 'Sita Ram', location: 'Tenali', deekshaCount: 3, pilgrimageCount: 20, experience: 'Guided a Mandala group twice.' };
+    await c.http().patch('/v1/me').set(auth(w)).send({ priorDeekshas: 5 }).expect(200);
     await c.http().post('/v1/guru/applications').set(auth(w)).send(body).expect(201);
     const a = (await c.http().get('/v1/admin/applications').set(auth(admin))).body.find((x: any) => x.fullName === 'Sita Ram');
     await c.http().post(`/v1/admin/applications/${a.id}/decision`).set(auth(admin)).send({ decision: 'MORE_INFO', note: 'Please add a referee.' }).expect(200);
@@ -116,12 +121,13 @@ describe('Guruswami verification', () => {
   });
 });
 
-describe('Deeksha and per-Deeksha Guruswami tags', () => {
+describe('Deeksha and its Guru Swamy, the same as in Profile', () => {
   it('keeps a different tag on each Deeksha and allows a change inside one', async () => {
     const guruA = await makeGuru(c, admin, '9000000030', 'Ramesh Swami');
     const guruB = await makeGuru(c, admin, '9000000031', 'Narayana Swami');
     const w = await login(c, '9000000032', 'Ravi Teja');
     await c.http().patch('/v1/me').set(auth(w)).send({ priorDeekshas: 1 }).expect(200);
+    for (const g of [guruA, guruB]) await c.http().patch('/v1/guru/profile').set(auth(g)).send({ autoApprove: true }).expect(200);
 
     const d1 = (await c.http().post('/v1/deeksha').set(auth(w)).send({ startDate: '2026-01-01' }).expect(201)).body.active;
     expect(d1.number).toBe(2); // one earlier Deeksha plus this one
@@ -143,18 +149,40 @@ describe('Deeksha and per-Deeksha Guruswami tags', () => {
     ]);
     expect(v.active.guruTags[0]).toMatchObject({ name: 'Narayana Swami', code: guruB.code, to: null });
 
+    // Tagging a Guruswami on the app linked them in Profile; the off-app tag ended the link to Ramesh Swami.
+    const links = (await c.http().get('/v1/associations').set(auth(w))).body;
+    expect(links.map((a: any) => [a.guru.name, a.status])).toEqual([['Narayana Swami', 'ACTIVE']]);
+
+    // Removing the tag on the current Deeksha also ends the link in Profile.
     await c.http().delete(`/v1/deeksha/${d2.id}/guru-tag`).set(auth(w)).expect(200);
     expect((await c.http().get('/v1/deeksha').set(auth(w))).body.active.guruTags[0].to).not.toBeNull();
+    expect((await c.http().get('/v1/associations').set(auth(w))).body).toHaveLength(0);
   });
 
-  it('a tag is a label only and gives the Guruswami no access', async () => {
+  it('tagging a Guru Swamy who approves requests sends a request, and the tag follows when they accept', async () => {
     const g = await makeGuru(c, admin, '9000000033', 'Tagged Guru');
     const w = await login(c, '9000000034', 'Tagger');
     const d = (await c.http().post('/v1/deeksha').set(auth(w)).send({}).expect(201)).body.active;
-    await c.http().post(`/v1/deeksha/${d.id}/guru-tag`).set(auth(w)).send({ guruCode: g.code }).expect(201);
-    expect((await c.http().get('/v1/guru/associations').set(auth(g))).body).toHaveLength(0);
-    const n = await c.http().get('/v1/guru/notifications').set(auth(g)).expect(200);
-    expect(n.body).toHaveLength(0);
+    const v = (await c.http().post(`/v1/deeksha/${d.id}/guru-tag`).set(auth(w)).send({ guruCode: g.code }).expect(201)).body;
+    expect(v.active.guruTags).toHaveLength(0); // waiting for the Guruswami
+    const reqs = (await c.http().get('/v1/guru/associations').set(auth(g))).body;
+    expect(reqs.map((a: any) => a.status)).toEqual(['PENDING']);
+    expect((await c.http().get('/v1/me/notifications').set(auth(g))).body.map((n: any) => n.type)).toEqual(['JOIN_REQUEST']);
+    await c.http().post(`/v1/guru/associations/${reqs[0].id}/accept`).set(auth(g)).expect(200);
+    expect((await c.http().get('/v1/deeksha').set(auth(w))).body.active.guruTags[0]).toMatchObject({ name: 'Tagged Guru', code: g.code, to: null });
+
+    // Leaving in Profile closes the tag; joining in Profile tags them again.
+    await c.http().delete(`/v1/associations/${reqs[0].id}`).set(auth(w)).expect(200);
+    expect((await c.http().get('/v1/deeksha').set(auth(w))).body.active.guruTags.filter((t: any) => !t.to)).toHaveLength(0);
+  });
+
+  it('a Deeksha started by a linked Swami carries their Guru Swamy from day one', async () => {
+    const g = await makeGuru(c, admin, '9000000037', 'Linked Guru');
+    await c.http().patch('/v1/guru/profile').set(auth(g)).send({ autoApprove: true }).expect(200);
+    const w = await login(c, '9000000038', 'Linked Swami');
+    await c.http().post('/v1/associations').set(auth(w)).send({ code: g.code }).expect(201);
+    const d = (await c.http().post('/v1/deeksha').set(auth(w)).send({ startDate: '2026-12-01' }).expect(201)).body.active;
+    expect(d.guruTags).toEqual([expect.objectContaining({ name: 'Linked Guru', code: g.code, from: '2026-12-01', to: null })]);
   });
 
   it('refuses another Swami’s Deeksha and bad dates', async () => {
@@ -168,7 +196,7 @@ describe('Deeksha and per-Deeksha Guruswami tags', () => {
   });
 });
 
-describe('links between Swami and Guruswami, sharing and notifications', () => {
+describe('links between Swami and Guru Swamy, sharing and notifications', () => {
   let guru: Awaited<ReturnType<typeof makeGuru>>;
   let swami: Who;
   let assoc: string;
@@ -179,15 +207,21 @@ describe('links between Swami and Guruswami, sharing and notifications', () => {
     await c.http().post('/v1/deeksha').set(auth(swami)).send({}).expect(201);
   });
 
-  it('a code only finds a Guruswami and never grants access', async () => {
+  it('a code only finds a Guru Swamy and never grants access', async () => {
     const found = await c.http().get('/v1/gurus/lookup?code=' + guru.code.toLowerCase()).set(auth(swami)).expect(200);
     expect(found.body).toMatchObject({ code: guru.code, name: 'Satya Swami' });
     expect(JSON.stringify(found.body)).not.toMatch(/phone|9000000040|lat|lon/i);
     await c.http().get('/v1/gurus/lookup?code=AYY-ZZZZZZ').set(auth(swami)).expect(404);
+    // The number alone, or the code typed loosely, finds the same Guruswami.
+    const digits = guru.code.slice(4);
+    for (const typed of [digits, `ayy ${digits}`, `AYY${digits}`]) {
+      expect(normaliseGuruCode(typed)).toBe(guru.code);
+      await c.http().get('/v1/gurus/lookup?code=' + encodeURIComponent(typed)).set(auth(swami)).expect(200);
+    }
     await c.http().get('/v1/gurus/lookup?code=' + guru.code).set(auth(guru)).expect(403); // a Guruswami does not look up Guruswamis
   });
 
-  it('a request starts pending, shows the Guruswami only a name and city, and exposes nothing else', async () => {
+  it('a request starts pending, shows the Guru Swamy only a name and city, and exposes nothing else', async () => {
     const r = await c.http().post('/v1/associations').set(auth(swami)).send({ code: guru.code, via: 'CODE', share: { pooja: true } }).expect(201);
     assoc = r.body.id;
     expect(r.body.status).toBe('PENDING');
@@ -198,11 +232,11 @@ describe('links between Swami and Guruswami, sharing and notifications', () => {
     expect(list[0].share).toBeUndefined();
     expect(JSON.stringify(list)).not.toMatch(/9000000041|phone|deeksha/i);
     await c.http().get(`/v1/guru/associations/${assoc}/summary`).set(auth(guru)).expect(404); // pending: no data
-    const n = (await c.http().get('/v1/guru/notifications').set(auth(guru))).body;
+    const n = (await c.http().get('/v1/me/notifications').set(auth(guru))).body;
     expect(n[0].text).toBe('Mani Kanta asked to join you');
   });
 
-  it('only the named Guruswami can accept, and a Swami cannot approve themself', async () => {
+  it('only the named Guru Swamy can accept, and a Swami cannot approve themself', async () => {
     const other = await makeGuru(c, admin, '9000000042', 'Other Guru');
     await c.http().post(`/v1/guru/associations/${assoc}/accept`).set(auth(other)).expect(404);
     await c.http().post(`/v1/guru/associations/${assoc}/accept`).set(auth(swami)).expect(403);
@@ -217,10 +251,9 @@ describe('links between Swami and Guruswami, sharing and notifications', () => {
     expect(JSON.stringify(s)).not.toMatch(/9000000041|phone/);
 
     await c.http().put('/v1/pooja/today').set(auth(swami)).send({}).expect(200);
-    await c.http().put('/v1/pooja/today').set(auth(swami)).send({}).expect(200); // again: no second notification
     await c.http().put('/v1/niyamam/today').set(auth(swami)).send({ done: 5, total: 5 }).expect(200); // not shared: silent
-    const n = (await c.http().get('/v1/guru/notifications').set(auth(guru))).body;
-    expect(n.filter((x: any) => x.type === 'POOJA_DONE')).toHaveLength(1);
+    const n = (await c.http().get('/v1/me/notifications').set(auth(guru))).body;
+    expect(n.filter((x: any) => x.type === 'POOJA_DONE')).toHaveLength(0); // daily pooja is tracked as Niyamalu only
     expect(n.filter((x: any) => x.type === 'NIYAMAM_DONE')).toHaveLength(0);
     expect((await c.http().get(`/v1/guru/associations/${assoc}/summary`).set(auth(guru))).body.poojaToday).toBe(true);
   });
@@ -231,7 +264,7 @@ describe('links between Swami and Guruswami, sharing and notifications', () => {
     expect(s.deeksha).toMatchObject({ number: 1, dayNumber: 1 });
     await c.http().put('/v1/niyamam/today').set(auth(swami)).send({ done: 3, total: 5 }).expect(200);
     await c.http().put('/v1/niyamam/today').set(auth(swami)).send({ done: 5, total: 5 }).expect(200);
-    expect((await c.http().get('/v1/guru/notifications').set(auth(guru))).body.some((x: any) => x.type === 'NIYAMAM_DONE')).toBe(true);
+    expect((await c.http().get('/v1/me/notifications').set(auth(guru))).body.some((x: any) => x.type === 'NIYAMAM_DONE')).toBe(true);
 
     await c.http().patch(`/v1/associations/${assoc}/share`).set(auth(swami)).send({ pooja: false, deeksha: false }).expect(200);
     const s2 = (await c.http().get(`/v1/guru/associations/${assoc}/summary`).set(auth(guru))).body;
@@ -239,14 +272,14 @@ describe('links between Swami and Guruswami, sharing and notifications', () => {
     expect(s2.deeksha).toBeUndefined();
   });
 
-  it('respects the Guruswami’s notification switches', async () => {
+  it('respects the Guru Swamy’s notification switches', async () => {
     await c.http().patch('/v1/guru/profile').set(auth(guru)).send({ notifyNiyamam: false }).expect(200);
     await c.http().put('/v1/niyamam/today').set(auth(swami)).send({ done: 1, total: 5 }).expect(200);
-    const before = (await c.http().get('/v1/guru/notifications').set(auth(guru))).body.length;
+    const before = (await c.http().get('/v1/me/notifications').set(auth(guru))).body.length;
     await c.http().put('/v1/niyamam/today').set(auth(swami)).send({ done: 5, total: 5 }).expect(200);
-    expect((await c.http().get('/v1/guru/notifications').set(auth(guru))).body.length).toBe(before);
-    await c.http().post('/v1/guru/notifications/read').set(auth(guru)).expect(200);
-    expect((await c.http().get('/v1/guru/notifications').set(auth(guru))).body.every((x: any) => x.read)).toBe(true);
+    expect((await c.http().get('/v1/me/notifications').set(auth(guru))).body.length).toBe(before);
+    await c.http().post('/v1/me/notifications/read').set(auth(guru)).expect(200);
+    expect((await c.http().get('/v1/me/notifications').set(auth(guru))).body.every((x: any) => x.read)).toBe(true);
   });
 
   it('ending the link removes all access and clears sharing', async () => {
@@ -257,7 +290,7 @@ describe('links between Swami and Guruswami, sharing and notifications', () => {
     expect([row!.status, row!.sharePooja, row!.shareDeeksha]).toEqual(['ENDED', false, false]);
   });
 
-  it('a Guruswami can approve requests automatically, and the Swami is told before joining', async () => {
+  it('a Guru Swamy can approve requests automatically, and the Swami is told before joining', async () => {
     const g = await makeGuru(c, admin, '9000000180', 'Auto Guru');
     const waiting = await login(c, '9000000181', 'Early Swami');
     const swami = await login(c, '9000000182', 'Auto Swami');
@@ -274,7 +307,7 @@ describe('links between Swami and Guruswami, sharing and notifications', () => {
     const a = (await c.http().post('/v1/associations').set(auth(swami)).send({ code: g.code, share: { pooja: true } }).expect(201)).body;
     expect(a.status).toBe('ACTIVE');
     expect((await c.http().get(`/v1/guru/associations/${a.id}/summary`).set(auth(g)).expect(200)).body).toHaveProperty('poojaToday', false);
-    const notes = (await c.http().get('/v1/guru/notifications').set(auth(g))).body.map((n: any) => n.text);
+    const notes = (await c.http().get('/v1/me/notifications').set(auth(g))).body.map((n: any) => n.text);
     expect(notes).toContain('Auto Swami joined you (approved automatically)');
     expect(notes).toContain('Early Swami asked to join you');
     const pending = (await c.http().get('/v1/guru/associations?status=PENDING').set(auth(g))).body.map((x: any) => x.id);
@@ -285,14 +318,14 @@ describe('links between Swami and Guruswami, sharing and notifications', () => {
     expect((await c.http().post('/v1/associations').set(auth(later)).send({ code: g.code }).expect(201)).body.status).toBe('PENDING');
   });
 
-  it('a Guruswami cannot join a Guruswami', async () => {
+  it('a Guru Swamy cannot join a Guru Swamy', async () => {
     const g2 = await makeGuru(c, admin, '9000000043', 'Another Guru');
     await c.http().post('/v1/associations').set(auth(g2)).send({ code: guru.code }).expect(403);
   });
 });
 
-describe('nearby Guruswami search', () => {
-  it('lists only opted-in, active Guruswamis, with rounded distance and no exact location', async () => {
+describe('nearby Guru Swamy search', () => {
+  it('lists only active Guru Swamys who appear in search, with rounded distance and no exact location', async () => {
     const g1 = await makeGuru(c, admin, '9000000050', 'Guntur Guru');
     const g2 = await makeGuru(c, admin, '9000000051', 'Hidden Guru');
     const g3 = await makeGuru(c, admin, '9000000052', 'Hyderabad Guru');
@@ -305,7 +338,7 @@ describe('nearby Guruswami search', () => {
     await c.http().patch('/v1/guru/profile').set(auth(g1)).send({ appearInNearby: true }).expect(400); // needs a place first
     await c.http().patch('/v1/guru/profile').set(auth(g1)).send({ placeId: guntur.id, appearInNearby: true, intro: 'Leads a Mandala group.' }).expect(200);
     await c.http().patch('/v1/guru/profile').set(auth(g3)).send({ placeId: hyd.id, appearInNearby: true }).expect(200);
-    await c.http().patch('/v1/guru/profile').set(auth(g2)).send({ placeId: guntur.id }).expect(200); // has a place, did not opt in
+    await c.http().patch('/v1/guru/profile').set(auth(g2)).send({ placeId: guntur.id, appearInNearby: false }).expect(200); // has a place, turned it off
 
     const r25 = (await c.http().get('/v1/gurus/nearby?place=Guntur&radiusKm=25').set(auth(s)).expect(200)).body;
     expect(r25.results.map((x: any) => x.name)).toEqual(['Guntur Guru']);
@@ -323,6 +356,17 @@ describe('nearby Guruswami search', () => {
     await c.http().get('/v1/gurus/nearby?place=Atlantis&radiusKm=25').set(auth(s)).expect(404);
     await c.http().get('/v1/gurus/nearby?lat=16.3&lon=80.4&radiusKm=25').set(auth(s)).expect(400); // no raw coordinates
     void vja;
+
+    // Searching from a picked place id gives the same, and a bad id is refused.
+    expect((await c.http().get(`/v1/gurus/nearby?placeId=${guntur.id}&radiusKm=25`).set(auth(s))).body.results.map((x: any) => x.name)).toEqual(['Guntur Guru']);
+    await c.http().get('/v1/gurus/nearby?placeId=not-a-uuid&radiusKm=25').set(auth(s)).expect(400);
+
+    // Appearing is on by default, and a Guruswami with no place in their settings is found by their profile city.
+    const g4 = await makeGuru(c, admin, '9000000054', 'Profile City Guru');
+    await c.http().patch('/v1/me').set(auth(g4)).send({ placeId: vja.id }).expect(200);
+    const near = (await c.http().get('/v1/gurus/nearby?place=Vijayawada&radiusKm=25').set(auth(s))).body.results.map((x: any) => x.name);
+    expect(near).toEqual(['Profile City Guru']);
+    expect((await c.http().get('/v1/me').set(auth(g4))).body.guru.placeSet).toBe(true);
 
     // Deactivating hides the Guruswami from search and from code lookup, and a join request fails.
     await c.http().post(`/v1/admin/gurus/${g1.id}/deactivate`).set(auth(admin)).send({ note: 'Under review' }).expect(200);
@@ -378,18 +422,46 @@ describe('events', () => {
   // Dates far ahead, so the test does not depend on the day it runs.
   const at = (day: string, time = '18:00') => `${day}T${time}:00+05:30`;
 
-  it('shows a Guruswami’s events only to Swamis with an active link', async () => {
+  it('a Guru Swamy event carries its details, keeps to its Swamis limit, and can be open to everyone nearby', async () => {
+    const g = await makeGuru(c, admin, '9000000095', 'Host Guru');
+    const s1 = await login(c, '9000000096', 'First Swami');
+    const s2 = await login(c, '9000000097', 'Second Swami');
+    const hyd = (await c.http().get('/v1/places?q=Hyderabad').set(auth(s1))).body[0];
+    await c.http().post('/v1/guru/events').set(auth(g)).send({ title: 'No category', startsAt: at('2098-11-01') }).expect(400);
+    await c.http().post('/v1/guru/events').set(auth(g)).send({ title: 'Open, no city', category: 'BHAJAN', startsAt: at('2098-11-01'), openToAll: true }).expect(400);
+    await c.http().post('/v1/guru/events').set(auth(g)).send({ title: 'Bad map', category: 'BHAJAN', startsAt: at('2098-11-01'), mapsUrl: 'https://example.com/x' }).expect(400);
+    const body = {
+      title: 'Padi pooja at home', category: 'PADI_POOJA', startsAt: at('2098-11-02'), placeId: hyd.id, capacity: 1, openToAll: true,
+      hostName: 'Ramana', hostPhone: '+91 98480 22338', mapsUrl: 'https://maps.app.goo.gl/abc123', meals: ['BIKSHA', 'ALPAHARAM'], details: 'Bring your own plate.',
+    };
+    const ev = (await c.http().post('/v1/guru/events').set(auth(g)).send(body).expect(201)).body;
+    expect(ev).toMatchObject({ category: 'PADI_POOJA', capacity: 1, openToAll: true, hostName: 'Ramana', meals: ['BIKSHA', 'ALPAHARAM'], details: 'Bring your own plate.' });
+
+    // Open to everyone: Swamis who are not linked see it too, and one place means the second Swami cannot join.
+    const see = async (w: Who) => (await c.http().get('/v1/community/events').set(auth(w))).body.find((e: any) => e.id === ev.id);
+    expect(await see(s1)).toBeTruthy();
+    await c.http().put(`/v1/community/events/${ev.id}/response`).set(auth(s1)).send({ interested: true }).expect(200);
+    await c.http().put(`/v1/community/events/${ev.id}/response`).set(auth(s2)).send({ interested: true }).expect(409);
+    await c.http().put(`/v1/community/events/${ev.id}/response`).set(auth(s1)).send({ interested: true }).expect(200); // keeps their place
+    await c.http().put(`/v1/community/events/${ev.id}/response`).set(auth(s2)).send({ interested: false }).expect(200); // not coming is always fine
+
+    // For the Guru Swamy's own Swamis only, strangers no longer see it.
+    await c.http().patch(`/v1/guru/events/${ev.id}`).set(auth(g)).send({ ...body, openToAll: false }).expect(200);
+    expect(await see(s1)).toBeUndefined();
+  });
+
+  it('shows a Guru Swamy’s events only to Swamis with an active link', async () => {
     const g = await makeGuru(c, admin, '9000000090', 'Event Guru');
     const linked = await login(c, '9000000091', 'Linked Swami');
     const stranger = await login(c, '9000000092', 'Stranger Swami');
     await c.http().post('/v1/guru/events').set(auth(linked)).send({ title: 'Nope' }).expect(403);
-    const ev = (await c.http().post('/v1/guru/events').set(auth(g)).send({ title: 'Monthly pooja', startsAt: at('2098-12-19'), venue: 'Sri Ayyappa Temple' }).expect(201)).body;
+    const ev = (await c.http().post('/v1/guru/events').set(auth(g)).send({ title: 'Monthly pooja', category: 'SPECIAL_POOJA', startsAt: at('2098-12-19'), venue: 'Sri Ayyappa Temple' }).expect(201)).body;
     const a = (await c.http().post('/v1/associations').set(auth(linked)).send({ code: g.code }).expect(201)).body.id;
     const mine = async (w: Who) => (await c.http().get('/v1/community/events').set(auth(w)).expect(200)).body.filter((e: any) => e.by === 'GURU');
     expect(await mine(linked)).toHaveLength(0); // pending: nothing yet
     await c.http().post(`/v1/guru/associations/${a}/accept`).set(auth(g)).expect(200);
     expect(await mine(linked)).toEqual([
-      { id: ev.id, title: 'Monthly pooja', startsAt: '2098-12-19T12:30:00.000Z', allDay: false, when: '', venue: 'Sri Ayyappa Temple', by: 'GURU', guru: 'Event Guru', interested: 0, notInterested: 0, myResponse: null, own: false },
+      expect.objectContaining({ id: ev.id, title: 'Monthly pooja', category: 'SPECIAL_POOJA', capacity: null, openToAll: false, startsAt: '2098-12-19T12:30:00.000Z', allDay: false, when: '', venue: 'Sri Ayyappa Temple', by: 'GURU', guru: 'Event Guru', interested: 0, notInterested: 0, myResponse: null, own: false }),
     ]);
     expect(await mine(stranger)).toHaveLength(0);
     expect(await mine(g)).toHaveLength(1); // a Guruswami sees their own
@@ -406,7 +478,7 @@ describe('events', () => {
     expect(await mine(linked)).toHaveLength(0);
   });
 
-  it('shows admin events to everyone, mixed with Guruswami events and sorted by date', async () => {
+  it('shows admin events to everyone, mixed with Guru Swamy events and sorted by date', async () => {
     const g = await makeGuru(c, admin, '9000000094', 'Sort Guru');
     const swami = await login(c, '9000000095', 'Sort Swami');
     const loner = await login(c, '9000000096', 'Unlinked Swami');
@@ -418,7 +490,7 @@ describe('events', () => {
     const tbc = (await c.http().post('/v1/admin/events').set(auth(admin)).send({ title: 'Ayyappa Weekly Pooja' }).expect(201)).body;
     const late = (await c.http().post('/v1/admin/events').set(auth(admin)).send({ title: 'Late admin', startsAt: at('2099-03-01'), allDay: true }).expect(201)).body;
     const early = (await c.http().post('/v1/admin/events').set(auth(admin)).send({ title: 'Early admin', startsAt: at('2099-01-01'), venue: 'Sannidhanam' }).expect(201)).body;
-    const mid = (await c.http().post('/v1/guru/events').set(auth(g)).send({ title: 'Guru bhajan', startsAt: at('2099-02-01') }).expect(201)).body;
+    const mid = (await c.http().post('/v1/guru/events').set(auth(g)).send({ title: 'Guru bhajan', category: 'BHAJAN', startsAt: at('2099-02-01') }).expect(201)).body;
 
     const ids = async (w: Who) => (await c.http().get('/v1/community/events').set(auth(w)).expect(200)).body.map((e: any) => e.id).filter((id: string) => [tbc.id, late.id, early.id, mid.id].includes(id));
     expect(await ids(swami)).toEqual([early.id, mid.id, late.id, tbc.id]); // by date, the undated one last
@@ -446,7 +518,7 @@ describe('event pulse', () => {
       const a = (await c.http().post('/v1/associations').set(auth(w)).send({ code: g.code }).expect(201)).body.id;
       await c.http().post(`/v1/guru/associations/${a}/accept`).set(auth(g)).expect(200);
     }
-    const ge = (await c.http().post('/v1/guru/events').set(auth(g)).send({ title: 'Group bhajan', startsAt: at('2098-05-01') }).expect(201)).body;
+    const ge = (await c.http().post('/v1/guru/events').set(auth(g)).send({ title: 'Group bhajan', category: 'BHAJAN', startsAt: at('2098-05-01') }).expect(201)).body;
     const ae = (await c.http().post('/v1/admin/events').set(auth(admin)).send({ title: 'Big pooja', startsAt: at('2098-05-02') }).expect(201)).body;
     const pulse = async (w: Who, id: string) => (await c.http().get('/v1/community/events').set(auth(w)).expect(200)).body.find((e: any) => e.id === id);
 
@@ -598,9 +670,52 @@ describe('account deletion', () => {
   });
 });
 
+describe('Niyamalu set by a Guru Swamy', () => {
+  let guru: Who & { code: string }, linked: Who, running: Who, stranger: Who;
+
+  beforeAll(async () => {
+    guru = await makeGuru(c, admin, '9000000081', 'Rule Guru');
+    linked = await login(c, '9000000082', 'Linked Swami');
+    running = await login(c, '9000000083', 'Running Swami');
+    stranger = await login(c, '9000000084', 'Unlinked Swami');
+    for (const w of [linked, running]) {
+      const a = await c.http().post('/v1/associations').set(auth(w)).send({ code: guru.code, via: 'CODE' }).expect(201);
+      await c.http().post(`/v1/guru/associations/${a.body.id}/accept`).set(auth(guru)).expect(200);
+    }
+    await c.http().post('/v1/deeksha').set(auth(running)).send({ niyamalu: ['Own practice'] }).expect(201);
+  });
+
+  it('only a Guru Swamy sets them, cleaned up', async () => {
+    await c.http().put('/v1/guru/niyamalu').set(auth(linked)).send({ items: ['x'] }).expect(403);
+    const r = await c.http().put('/v1/guru/niyamalu').set(auth(guru)).send({ items: [' Cold bath ', 'cold bath', 'Bhajan at 6'] }).expect(200);
+    expect(r.body.items).toEqual(['Cold bath', 'Bhajan at 6']);
+    expect((await c.http().get('/v1/guru/niyamalu').set(auth(guru)).expect(200)).body.items).toEqual(['Cold bath', 'Bhajan at 6']);
+  });
+
+  it('linked Swamis see them; an unlinked Swami does not', async () => {
+    const l = (await c.http().get('/v1/community/guru-niyamalu').set(auth(linked)).expect(200)).body;
+    expect(l).toEqual([{ name: 'Rule Guru', code: guru.code, items: ['Cold bath', 'Bhajan at 6'] }]);
+    expect((await c.http().get('/v1/community/guru-niyamalu').set(auth(stranger)).expect(200)).body).toEqual([]);
+  });
+
+  it('they are added to a Deeksha already running, and come first in a new one', async () => {
+    expect((await c.http().get('/v1/deeksha').set(auth(running))).body.active.niyamalu).toEqual(['Own practice', 'Cold bath', 'Bhajan at 6']);
+    const n = await c.http().post('/v1/deeksha').set(auth(linked)).send({ niyamalu: ['Sattvic food only', 'cold bath'] }).expect(201);
+    expect(n.body.active.niyamalu).toEqual(['Cold bath', 'Bhajan at 6', 'Sattvic food only']);
+    const s = await c.http().post('/v1/deeksha').set(auth(stranger)).send({ niyamalu: ['Sattvic food only'] }).expect(201);
+    expect(s.body.active.niyamalu).toEqual(['Sattvic food only']);
+  });
+
+  it('a Swami cannot drop them from their list', async () => {
+    const d = (await c.http().get('/v1/deeksha').set(auth(linked))).body.active;
+    const r = await c.http().put(`/v1/deeksha/${d.id}/niyamalu`).set(auth(linked)).send({ items: ['Sattvic food only'] }).expect(200);
+    expect(r.body.active.niyamalu).toEqual(['Cold bath', 'Bhajan at 6', 'Sattvic food only']);
+  });
+});
+
 describe('Niyamalu list and ticks', () => {
   let swami: Who, guru: Who & { code: string }, deeksha: any;
-  const DEFAULTS = ['Dawn bath and pooja', 'Black dress', 'Evening bhajan', 'Sattvic food only', 'No footwear'];
+  const DEFAULTS = ['Ushahkala Pooja', 'Sandhyakala Pooja', 'Saranu Ghosha Chanting', 'Sattvic food only'];
 
   beforeAll(async () => {
     swami = await login(c, '9000000071', 'Niya Swami');
@@ -609,7 +724,7 @@ describe('Niyamalu list and ticks', () => {
 
   it('a Swami with no Deeksha has an empty list and cannot tick anything', async () => {
     expect((await c.http().get('/v1/niyamam/today').set(auth(swami)).expect(200)).body).toMatchObject({ total: 0, done: 0, doneItems: [] });
-    await c.http().put('/v1/niyamam/today').set(auth(swami)).send({ doneItems: ['Black dress'] }).expect(409);
+    await c.http().put('/v1/niyamam/today').set(auth(swami)).send({ doneItems: ['Ushahkala Pooja'] }).expect(409);
   });
 
   it('a new Deeksha gets the starting list unless the Swami sends their own, which is cleaned up', async () => {
@@ -625,10 +740,10 @@ describe('Niyamalu list and ticks', () => {
   });
 
   it('both screens read the same list and the same ticks from the server', async () => {
-    const put = await c.http().put('/v1/niyamam/today').set(auth(swami)).send({ doneItems: ['Black dress', 'No footwear'] }).expect(200);
-    expect(put.body).toMatchObject({ done: 2, total: 5, doneItems: ['Black dress', 'No footwear'] });
+    const put = await c.http().put('/v1/niyamam/today').set(auth(swami)).send({ doneItems: ['Ushahkala Pooja', 'Sattvic food only'] }).expect(200);
+    expect(put.body).toMatchObject({ done: 2, total: 4, doneItems: ['Ushahkala Pooja', 'Sattvic food only'] });
     const got = (await c.http().get('/v1/niyamam/today').set(auth(swami)).expect(200)).body;
-    expect(got).toMatchObject({ done: 2, total: 5, doneItems: ['Black dress', 'No footwear'] });
+    expect(got).toMatchObject({ done: 2, total: 4, doneItems: ['Ushahkala Pooja', 'Sattvic food only'] });
     expect((await c.http().get('/v1/deeksha').set(auth(swami))).body.active.niyamalu).toEqual(DEFAULTS);
   });
 
@@ -638,9 +753,9 @@ describe('Niyamalu list and ticks', () => {
   });
 
   it('editing the list keeps ticks for practices that remain and updates the counts', async () => {
-    const r = await c.http().put(`/v1/deeksha/${deeksha.id}/niyamalu`).set(auth(swami)).send({ items: ['Black dress', 'Evening bhajan', 'Reading hour'] }).expect(200);
-    expect(r.body.active.niyamalu).toEqual(['Black dress', 'Evening bhajan', 'Reading hour']);
-    expect((await c.http().get('/v1/niyamam/today').set(auth(swami))).body).toMatchObject({ done: 1, total: 3, doneItems: ['Black dress'] });
+    const r = await c.http().put(`/v1/deeksha/${deeksha.id}/niyamalu`).set(auth(swami)).send({ items: ['Ushahkala Pooja', 'Evening bhajan', 'Reading hour'] }).expect(200);
+    expect(r.body.active.niyamalu).toEqual(['Ushahkala Pooja', 'Evening bhajan', 'Reading hour']);
+    expect((await c.http().get('/v1/niyamam/today').set(auth(swami))).body).toMatchObject({ done: 1, total: 3, doneItems: ['Ushahkala Pooja'] });
     await c.http().put(`/v1/deeksha/${deeksha.id}/niyamalu`).set(auth(swami)).send({ items: ['  ', ''] }).expect(400); // keep at least one
     await c.http().put(`/v1/deeksha/${deeksha.id}/niyamalu`).set(auth(swami)).send({ items: 'nope' }).expect(400);
   });
@@ -652,7 +767,7 @@ describe('Niyamalu list and ticks', () => {
     await c.http().put(`/v1/deeksha/${deeksha.id}/niyamalu`).set(auth(swami)).send({ items: ['A'] }).expect(409);
   });
 
-  it('a Guruswami sees the counts the Swami chose to share, never the practice names', async () => {
+  it('a Guru Swamy sees the counts the Swami chose to share, never the practice names', async () => {
     const s2 = await login(c, '9000000076', 'Sharer');
     await c.http().post('/v1/deeksha').set(auth(s2)).send({ niyamalu: ['Secret practice one', 'Secret practice two'] }).expect(201);
     const a = await c.http().post('/v1/associations').set(auth(s2)).send({ code: guru.code, via: 'CODE', share: { niyamam: true, deeksha: true } }).expect(201);
@@ -662,7 +777,7 @@ describe('Niyamalu list and ticks', () => {
     expect(sum.niyamamToday).toEqual({ done: 1, total: 2 });
     expect(JSON.stringify(sum)).not.toMatch(/Secret practice/);
     await c.http().put('/v1/niyamam/today').set(auth(s2)).send({ doneItems: ['Secret practice one', 'Secret practice two'] }).expect(200);
-    const n = (await c.http().get('/v1/guru/notifications').set(auth(guru))).body;
+    const n = (await c.http().get('/v1/me/notifications').set(auth(guru))).body;
     expect(n.some((x: any) => x.type === 'NIYAMAM_DONE' && /all 2 Niyamalu/.test(x.text))).toBe(true);
     expect(JSON.stringify(n)).not.toMatch(/Secret practice/);
   });
@@ -691,7 +806,7 @@ describe('error messages', () => {
   });
 
   it('keeps messages written for people', () => {
-    expect(run(new NotFoundException('We could not find that Guruswami code.')).body).toMatchObject({ statusCode: 404, message: 'We could not find that Guruswami code.', friendly: true });
+    expect(run(new NotFoundException('We could not find that Guru Swamy code.')).body).toMatchObject({ statusCode: 404, message: 'We could not find that Guru Swamy code.', friendly: true });
     expect(run(new NotFoundException()).body).toMatchObject({ message: GENERIC_ERROR, friendly: false }); // Nest's bare "Not Found"
   });
 

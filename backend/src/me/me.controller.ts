@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Patch } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { PrismaService } from '../prisma.service';
 import { AuthUser, CurrentUser } from '../common/auth';
@@ -40,7 +40,7 @@ export class MeController {
         active: g.active,
         intro: g.intro,
         location: g.location,
-        placeSet: g.lat != null,
+        placeSet: g.lat != null || u.placeId != null, // a Guruswami without their own place is found by their profile city
         pilgrimageCount: g.pilgrimageCount,
         firstPilgrimYear: g.firstPilgrimYear,
         showPilgrimages: g.showPilgrimages,
@@ -75,5 +75,42 @@ export class MeController {
     if (cu.role === 'ADMIN') return { ok: false, error: 'Admin accounts are removed by another administrator.' };
     await this.prisma.user.delete({ where: { id: cu.id } });
     return { ok: true, deletedAt: fromDate(new Date()) };
+  }
+
+  // ---------- notifications (every role) ----------
+
+  /** This person's notifications, newest first. */
+  @Get('notifications')
+  async notifications(@CurrentUser() cu: AuthUser, @Query('limit') limit?: string) {
+    const take = Math.min(Math.max(parseInt(limit ?? '50', 10) || 50, 1), 100);
+    const rows = await this.prisma.notification.findMany({ where: { recipientId: cu.id }, orderBy: { createdAt: 'desc' }, take });
+    return rows.map((n) => ({ id: n.id, type: n.type, text: n.text, createdAt: n.createdAt, read: !!n.readAt }));
+  }
+
+  /** How many are unread, for the badge on the bell. */
+  @Get('notifications/unread')
+  async unread(@CurrentUser() cu: AuthUser) {
+    return { count: await this.prisma.notification.count({ where: { recipientId: cu.id, readAt: null } }) };
+  }
+
+  /** Marks every notification read. */
+  @Post('notifications/read') @HttpCode(200)
+  async readAll(@CurrentUser() cu: AuthUser) {
+    const r = await this.prisma.notification.updateMany({ where: { recipientId: cu.id, readAt: null }, data: { readAt: new Date() } });
+    return { marked: r.count };
+  }
+
+  /** Marks one notification read, when it is opened. Only the person's own; reading it again changes nothing. */
+  @Post('notifications/:id/read') @HttpCode(200)
+  async readOne(@CurrentUser() cu: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    const r = await this.prisma.notification.updateMany({ where: { id, recipientId: cu.id, readAt: null }, data: { readAt: new Date() } });
+    return { id, marked: r.count };
+  }
+
+  /** Clears all of this person's notifications. */
+  @Delete('notifications') @HttpCode(200)
+  async clearAll(@CurrentUser() cu: AuthUser) {
+    const r = await this.prisma.notification.deleteMany({ where: { recipientId: cu.id } });
+    return { cleared: r.count };
   }
 }

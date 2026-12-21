@@ -2,15 +2,15 @@ import { useEffect, useRef } from 'react';
 import { AccessibilityInfo, Animated, Easing, StyleSheet, View } from 'react-native';
 import { C } from '../lib/theme';
 
-/** A green dot with a ring that pulses outward, to show something is live. */
-export function LiveDot({ size = 8, color = C.ok }: { size?: number; color?: string }) {
+/** A green dot with a ring that pulses outward, to show something is live. still: a plain dot, for "not live". */
+export function LiveDot({ size = 8, color = C.ok, still = false }: { size?: number; color?: string; still?: boolean }) {
   const pulse = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     let loop: Animated.CompositeAnimation | null = null;
     let cancelled = false;
     AccessibilityInfo.isReduceMotionEnabled().then((reduce) => {
-      if (cancelled || reduce) return;
+      if (cancelled || reduce || still) return;
       loop = Animated.loop(
         Animated.timing(pulse, { toValue: 1, duration: 1400, easing: Easing.out(Easing.ease), useNativeDriver: true }),
       );
@@ -20,7 +20,7 @@ export function LiveDot({ size = 8, color = C.ok }: { size?: number; color?: str
       cancelled = true;
       loop?.stop();
     };
-  }, [pulse]);
+  }, [pulse, still]);
 
   const ring = size * 2.6;
   return (

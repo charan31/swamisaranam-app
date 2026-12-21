@@ -39,12 +39,15 @@ export function SideMenu({ open, onClose, appName }: { open: boolean; onClose: (
     onClose();
     router.navigate(href);
   };
-  const items: { key: string; icon: Icon; label: string; href: Href }[] = [
+  // The Deeksha pages, then (after a divider) help about the app.
+  const items: { key: string; icon: Icon; label: string; href: Href; divider?: boolean }[] = [
     { key: 'pooja', icon: 'flame-outline', label: t.dailyPooja, href: '/pooja' },
     { key: 'guide', icon: 'book-outline', label: t.deekshaRules, href: '/deeksha' },
     { key: 'cal', icon: 'calendar-outline', label: t.sabarimalaCal, href: '/sabarimala-calendar' },
     { key: 'journey', icon: 'trail-sign-outline', label: t.myJourney, href: '/journey' },
     { key: 'history', icon: 'time-outline', label: t.historyTitle, href: '/deeksha-history' },
+    { key: 'how', icon: 'help-circle-outline', label: t.howTo, href: '/how-to-use', divider: true },
+    { key: 'about', icon: 'information-circle-outline', label: t.aboutUs, href: '/about' },
   ];
   const pickLang = async (l: PoojaLang) => {
     setLangOpen(false);
@@ -99,10 +102,13 @@ export function SideMenu({ open, onClose, appName }: { open: boolean; onClose: (
         </View>
         <View style={styles.list}>
           {items.map((it) => (
-            <Pressable key={it.key} accessibilityRole="link" onPress={() => go(it.href)} style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
-              <Ionicons name={it.icon} size={22} color={C.gold} />
-              <Text style={styles.label}>{it.label}</Text>
-            </Pressable>
+            <View key={it.key}>
+              {it.divider && <View style={styles.divider} accessibilityElementsHidden importantForAccessibility="no" />}
+              <Pressable accessibilityRole="link" onPress={() => go(it.href)} style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
+                <Ionicons name={it.icon} size={22} color={C.gold} />
+                <Text style={styles.label}>{it.label}</Text>
+              </Pressable>
+            </View>
           ))}
         </View>
         <Pressable accessibilityRole="button" onPress={askSignOut} style={({ pressed }) => [styles.row, styles.signOut, pressed && styles.pressed]}>
@@ -126,6 +132,7 @@ const styles = StyleSheet.create({
   top: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line, paddingVertical: SP.sm },
   value: { color: C.muted, fontSize: 15 },
   list: { flex: 1, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line, paddingTop: SP.sm },
+  divider: { height: StyleSheet.hairlineWidth, backgroundColor: C.line, marginVertical: SP.sm, marginHorizontal: SP.sm },
   row: { flexDirection: 'row', alignItems: 'center', gap: SP.md, minHeight: 52, paddingHorizontal: SP.sm, borderRadius: 12 },
   pressed: { backgroundColor: C.soft },
   label: { color: C.ink, fontSize: 17, fontWeight: '600', flexShrink: 1 },

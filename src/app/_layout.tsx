@@ -10,6 +10,8 @@ import { useT } from '../i18n';
 import { useFonts } from 'expo-font';
 import { Cinzel_600SemiBold } from '@expo-google-fonts/cinzel/600SemiBold';
 import { Ramaraja_400Regular } from '@expo-google-fonts/ramaraja/400Regular';
+import { CormorantGaramond_600SemiBold } from '@expo-google-fonts/cormorant-garamond/600SemiBold';
+import { CormorantGaramond_300Light_Italic } from '@expo-google-fonts/cormorant-garamond/300Light_Italic';
 
 function Gate() {
   const { status, me, offline, needsName, reload } = useAuth();
@@ -58,12 +60,15 @@ function Gate() {
         <Stack.Screen name="join-guru" />
         <Stack.Screen name="my-guru" />
         <Stack.Screen name="apply-guru" />
+        <Stack.Screen name="how-to-use" />
+        <Stack.Screen name="about" />
         <Stack.Screen name="guru-members" />
         <Stack.Screen name="guru-member" />
-        <Stack.Screen name="guru-notifications" />
+        <Stack.Screen name="notifications" />
         <Stack.Screen name="guru-group" />
         <Stack.Screen name="guru-profile" />
         <Stack.Screen name="guru-irumudi" />
+        <Stack.Screen name="guru-niyamalu" />
         <Stack.Screen name="admin-application" />
         <Stack.Screen name="admin-content" />
       </Stack.Protected>
@@ -73,7 +78,7 @@ function Gate() {
 
 export default function Root() {
   // Fonts for the Om Sri Swamiye Saranam Ayyappa line on Home. Text shows in the system font until they load.
-  useFonts({ Cinzel_600SemiBold, Ramaraja_400Regular });
+  useFonts({ Cinzel_600SemiBold, Ramaraja_400Regular, CormorantGaramond_600SemiBold, CormorantGaramond_300Light_Italic });
   return (
     <SafeAreaProvider>
       <AuthProvider>

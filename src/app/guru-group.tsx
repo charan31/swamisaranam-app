@@ -40,8 +40,6 @@ export default function GuruGroup() {
   const active = sharing.filter((m) => m.summary?.deeksha);
   const nia = members.filter((m) => m.share.niyamam && m.summary?.niyamamToday && m.summary.niyamamToday.total > 0);
   const niaAvg = nia.length ? Math.round(nia.reduce((a, m) => a + m.summary!.niyamamToday!.done / m.summary!.niyamamToday!.total, 0) / nia.length * 100) : 0;
-  const pooja = members.filter((m) => m.share.pooja);
-  const poojaDone = pooja.filter((m) => m.summary?.poojaToday).length;
   const irum = members.filter((m) => m.share.irumudi && m.summary?.irumudi && m.summary.irumudi.total > 0);
   const irumAvg = irum.length ? Math.round(irum.reduce((a, m) => a + m.summary!.irumudi!.done / m.summary!.irumudi!.total, 0) / irum.length * 100) : 0;
 
@@ -64,7 +62,6 @@ export default function GuruGroup() {
         <KV k={t.sharingProgress} v={t.ofN(sharing.length, members.length)} />
         <KV k={t.stActive} v={active.length} />
         <KV k={t.avgNia} v={nia.length ? t.avgPct(niaAvg, nia.length) : t.notShared} />
-        <KV k={t.poojaDoneN} v={pooja.length ? t.ofN(poojaDone, pooja.length) : t.notShared} />
         <KV k={t.irumudiPrep} v={irum.length ? t.pctReady(irumAvg, irum.length) : t.notShared} />
       </Card>
       <Text style={styles.h2}>{t.byStage}</Text>

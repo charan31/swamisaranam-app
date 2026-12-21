@@ -2,7 +2,7 @@
 // other languages they are written letter by letter in that language's script, which keeps the Sanskrit and
 // Telugu words exactly as recited. Step titles and instructions are translated below.
 // Draft translations: have a native speaker check them before release.
-import type { Bi } from './pooja-data';
+import { FIXED_EN, type Bi } from './pooja-data';
 
 export type PoojaLang = 'en' | 'te' | 'ta' | 'kn' | 'ml' | 'hi';
 
@@ -87,8 +87,8 @@ function toEnglish(s: string): string {
     else if (c === '\u200c' || c === '\u200d') continue;
     else out += c;
   }
-  // Om is written with a capital O.
-  return out.replace(/\bom\b/g, 'Om');
+  // Om is written with a capital O, and Sri and Swami the familiar way ("Om Sri Swamiye", not "om shree svaamiye").
+  return out.replace(/\bom\b/g, 'Om').replace(/\bshree\b/g, 'Sri').replace(/\bsvaami/g, 'Swami').replace(/svaami/g, 'swami');
 }
 
 // In Tamil the anusvara is written as the nasal of the consonant that follows it (சங்கர, ஶாந்தி).
@@ -116,7 +116,7 @@ function toTamil(s: string): string {
 /** A chant line, typed in Telugu, written in the script of the chosen language. */
 export function script(line: string, lang: PoojaLang): string {
   if (lang === 'te' || !line) return line;
-  if (lang === 'en') return toEnglish(line);
+  if (lang === 'en') return FIXED_EN.get(line) ?? toEnglish(line);
   if (lang === 'ta') return toTamil(line);
   const off = OFFSET[lang]!;
   let out = '';

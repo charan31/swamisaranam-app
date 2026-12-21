@@ -64,3 +64,29 @@ export const SABARIMALA_CALENDAR: CalEntry[] = [
   { start: '2028-01-15', end: '2028-01-15', kind: 'makaravilakku', crowd: 'extreme', name: 'makarajyothi', note: 'jyothiTime' },
 
 ];
+
+/**
+ * The next dates from today, for Home: one entry per start day, so a season and its opening day are not both
+ * listed (the one-day entry is kept).
+ */
+export function upcomingDates(today: string, n: number): CalEntry[] {
+  const out: CalEntry[] = [];
+  for (const e of SABARIMALA_CALENDAR.filter((x) => x.start >= today).sort((a, b) => a.start.localeCompare(b.start))) {
+    const same = out.findIndex((x) => x.start === e.start);
+    if (same < 0) out.push(e);
+    else if (out[same].start !== out[same].end && e.start === e.end) out[same] = e;
+    if (out.length > n) break;
+  }
+  return out.slice(0, n);
+}
+
+/** The opening that includes today, if any. The longest wins, so the season ("Mandala season") names the day. */
+export const openToday = (today: string): CalEntry | undefined =>
+  SABARIMALA_CALENDAR.filter((e) => e.start <= today && e.end >= today).sort((a, b) => b.end.localeCompare(a.end) || a.start.localeCompare(b.start))[0];
+
+/**
+ * While the temple is closed: the day it next opens. Special days fall inside an opening, so the next entry of any
+ * other kind is the next opening.
+ */
+export const nextOpening = (today: string): string | undefined =>
+  SABARIMALA_CALENDAR.filter((e) => e.start > today && e.kind !== 'special').map((e) => e.start).sort()[0];

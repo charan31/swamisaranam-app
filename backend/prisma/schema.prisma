@@ -60,6 +60,11 @@ enum NotificationType {
   NIYAMAM_DONE
   DEEKSHA_STARTED
   JOIN_REQUEST
+  /// To a Swami: their Guruswami posted an event, or an event for everyone was posted near them.
+  EVENT_POSTED
+  /// To a Swami: their request to join a Guruswami was accepted or declined.
+  JOIN_ACCEPTED
+  JOIN_DECLINED
 }
 
 enum ContentCategory {
@@ -82,6 +87,19 @@ enum ContentStatus {
 enum EventScope {
   GROUP
   ALL
+}
+
+/// What kind of gathering a Guru Swamy's event is.
+enum EventCategory {
+  PADI_POOJA
+  BHAJAN
+  SPECIAL_POOJA
+}
+
+/// A meal served at an event: Biksha (a full meal offered to Swamis) or Alpaharam (a light meal or prasadam).
+enum EventMeal {
+  BIKSHA
+  ALPAHARAM
 }
 
 enum EngagementKind {
@@ -242,13 +260,16 @@ model GuruProfile {
   pilgrimageCount  Int      @default(0)
   showPilgrimages  Boolean  @default(true)
   showMemberCount  Boolean  @default(false)
-  appearInNearby   Boolean  @default(false)
+  /// On by default, so Swamis can find a verified Guruswami by city. Only the city or area is ever shown.
+  appearInNearby   Boolean  @default(true)
   notifyPooja      Boolean  @default(true)
   notifyNiyamam    Boolean  @default(true)
   notifyDeeksha    Boolean  @default(true)
   notifyRequest    Boolean  @default(true)
   /// Join requests become ACTIVE links at once, without the Guruswami accepting each one. Off by default.
   autoApprove      Boolean  @default(false)
+  /// Practices (Niyamalu) every Swami linked to this Guruswami follows. Added to each linked Swami's Deeksha.
+  niyamalu         String[] @default([])
   approvedAt       DateTime @default(now())
   approvedById     String?  @db.Uuid
   deactivatedNote  String   @default("")
@@ -437,6 +458,18 @@ model CommunityEvent {
   /// The city or area it happens in, from the same suggestions as a profile's city. Used to show events nearby.
   placeId   String?    @db.Uuid
   place     Place?     @relation(fields: [placeId], references: [id], onDelete: SetNull)
+  category  EventCategory?
+  /// The most Swamis who can come (food and space). Null means open: everyone can come.
+  capacity  Int?
+  /// The devotee hosting it, if any, and how to reach them. Shown to everyone who can see the event.
+  hostName  String     @default("")
+  hostPhone String     @default("")
+  /// A Google Maps link to the place.
+  mapsUrl   String     @default("")
+  meals     EventMeal[] @default([])
+  details   String     @default("")
+  /// A Guru Swamy's event shown to everyone near it, not only to their linked Swamis.
+  openToAll Boolean    @default(false)
   createdAt DateTime   @default(now())
   author    User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
   responses EventResponse[]

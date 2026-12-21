@@ -5,16 +5,15 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { ApiError, api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { useT } from '../../i18n';
-import { ago, dropGroupCache, loadGroup, type Group, type GuruLink, type Notif } from '../../lib/guru';
-import { Btn, Card, Chip, ErrorText, H1, Screen, Sub, SwitchRow } from '../../components/ui';
+import { dropGroupCache, loadGroup, type Group, type GuruLink } from '../../lib/guru';
+import { Btn, Card, ErrorText, H1, Screen, Sub, SwitchRow } from '../../components/ui';
 import { C, SP } from '../../lib/theme';
 
-/** The Guruswami's home: their code, join requests, recent updates and links to everything else. */
+/** The Guruswami's home: their code, join requests and links to everything else. Notifications are on the bell on Home. */
 export default function Toolkit() {
   const { me, reload } = useAuth();
   const { t } = useT();
   const [group, setGroup] = useState<Group | null>(null);
-  const [notifs, setNotifs] = useState<Notif[]>([]);
   const [eventCount, setEventCount] = useState(0);
   const [auto, setAuto] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
@@ -24,9 +23,8 @@ export default function Toolkit() {
     async (force = false) => {
       setBusy(true);
       try {
-        const [g, n, ev] = await Promise.all([loadGroup(force), api<Notif[]>('GET', '/guru/notifications?limit=30'), api<unknown[]>('GET', '/guru/events')]);
+        const [g, ev] = await Promise.all([loadGroup(force), api<unknown[]>('GET', '/guru/events')]);
         setGroup(g);
-        setNotifs(n);
         setEventCount(ev.length);
         setErr('');
       } catch (e) {
@@ -69,7 +67,6 @@ export default function Toolkit() {
   const members = group?.members ?? [];
   const requests = group?.requests ?? [];
   const activeN = members.filter((m) => m.share.deeksha && m.summary?.deeksha).length;
-  const unread = notifs.filter((n) => !n.read).length;
   const code = me?.guru?.code ?? '';
 
   const stats: [string, number, Href | null][] = [
@@ -84,6 +81,7 @@ export default function Toolkit() {
     [t.publicProfile, 'person-circle-outline', '/guru-profile'],
     [t.events, 'calendar-outline', '/manage-events'],
     [t.irumudiChecklist, 'checkbox-outline', '/guru-irumudi'],
+    [t.guruNiyamalu, 'ribbon-outline', '/guru-niyamalu'],
   ];
 
   return (
@@ -143,23 +141,6 @@ export default function Toolkit() {
         ))
       )}
 
-      {/* Recent activity */}
-      <View style={styles.rowBetween}>
-        <Text style={styles.h2}>{t.recentActivity}</Text>
-        {unread > 0 && <Chip text={t.newN(unread)} tone="gold" />}
-      </View>
-      {notifs.length === 0 ? (
-        <Sub>{t.noActivity}</Sub>
-      ) : (
-        notifs.slice(0, 3).map((n) => (
-          <Card key={n.id}>
-            <Text style={[styles.body, !n.read && { fontWeight: '700' }]}>{n.text}</Text>
-            <Sub style={{ fontSize: 13 }}>{ago(n.createdAt, t)}</Sub>
-          </Card>
-        ))
-      )}
-      <Btn title={t.allNotifications} kind="ghost" onPress={() => router.push('/guru-notifications')} />
-
       {/* Everything else */}
       <Text style={styles.h2}>{t.manage}</Text>
       <Card style={{ paddingVertical: SP.xs }}>
@@ -186,7 +167,6 @@ const styles = StyleSheet.create({
   name: { color: C.ink, fontSize: 17, fontWeight: '700' },
   body: { color: C.ink, fontSize: 16, lineHeight: 23 },
   row: { flexDirection: 'row', gap: SP.sm },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: SP.sm },
   link: { flexDirection: 'row', alignItems: 'center', gap: SP.md, minHeight: 52 },
   linkLine: { borderTopWidth: 1, borderTopColor: C.line },
 });

@@ -1,3 +1,5 @@
+import { SHARANU_GHOSHA_EN } from './sharanu-ghosha-en';
+
 // The Full pooja is typed from the printed Ayyappa pooja booklet, in its order. The Ganesha, Subramanya and
 // Ayyappa tabs reuse its sections; the Lakshmi pooja came from the earlier web page's pooja generator.
 // This file is now the source of the pooja steps: edit the text here.
@@ -697,7 +699,7 @@ const BASE: Record<Exclude<PoojaType, 'ganesha' | 'subramanya' | 'ayyappa'>, Poo
       "te": "ప్రతి వాక్యాన్ని గట్టిగా పలకాలి."
      },
      "lines": [
-      "1. ఓం స్వామియే శరణమయ్యప్ప",
+      "1. ఓం శ్రీ స్వామియే శరణమయ్యప్ప",
       "2. ఓం హరిహరసుతనే శరణమయ్యప్ప",
       "3. ఓం ఆపద్బాంధవనే శరణమయ్యప్ప",
       "4. ఓం అనాథ రక్షకనే శరణమయ్యప్ప",
@@ -1254,3 +1256,20 @@ export const POOJA: Record<PoojaType, PoojaSection[]> = {
 export type MalaKind = 'dharana' | 'visarjana';
 const MALA_STEPS = BASE.full.find((s) => s.key === 'mala')!.steps;
 export const MALA: Record<MalaKind, PoojaStep> = { dharana: MALA_STEPS[0], visarjana: MALA_STEPS[1] };
+
+// The Sri Ayyappa Swamy Sharanu Ghosha: its 108 numbered lines without the numbers. The Saranu Ghosha tile on Home
+// shows one at a time, and each tap on the chant counter moves to the next.
+const GHOSHA_STEP = BASE.full.find((s) => s.key === 'sharanam')!.steps.find((st) => st.title.en === 'Sri Ayyappa Swamy Sharanu Ghosha')!;
+const GHOSHA_NUMBERED = GHOSHA_STEP.lines.filter((l) => /^\d+\.\s/.test(l));
+// The closing "శరణమయ్యప్ప" is shown as two words, "శరణం అయ్యప్ప" (Saranam Ayyappa), as it is called out.
+export const SHARANU_GHOSHA: string[] = GHOSHA_NUMBERED.map((l) => l.replace(/^\d+\.\s*/, '').replace(/శరణమయ్యప్ప/g, 'శరణం అయ్యప్ప'));
+
+/**
+ * The Ghosha's lines in English letters as checked by hand (lib/sharanu-ghosha-en), keyed by the Telugu line as
+ * stored, so the Pooja tab shows them in place of the letter-by-letter English. The closing pair is included.
+ */
+export const FIXED_EN = new Map<string, string>([
+  ...GHOSHA_NUMBERED.map((l, i): [string, string] => [l, `${i + 1}. ${SHARANU_GHOSHA_EN[i]}`]),
+  ['ఓం శ్రీ హరిహరసుతన్ ఆనందచిత్తన్ అయ్యన్', 'Om Sri Hariharasuthan Aanandachittan Ayyan'],
+  ['అయ్యప్ప స్వామియే శరణం అయ్యప్ప', 'Ayyappa Swamiye Saranam Ayyappa'],
+]);

@@ -7,6 +7,12 @@ export const fromDay = (s: string) => {
   return new Date(y, m - 1, d);
 };
 export const todayLocal = () => toDay(new Date());
+/** The day n days after a YYYY-MM-DD day. */
+export const addDays = (day: string, n: number) => {
+  const d = fromDay(day);
+  d.setDate(d.getDate() + n);
+  return toDay(d);
+};
 export const daysUntil = (day: string) => Math.round((fromDay(day).getTime() - fromDay(todayLocal()).getTime()) / 864e5);
 /** "19 Dec", with the month in the app's language. */
 export const dayMonth = (day: string, t: Locale) => {
@@ -26,7 +32,9 @@ export type Event = {
   place: { id: string; name: string; state: string } | null;
   /** From the viewer's city, rounded up to 5 km. null when either has no place. */
   distanceKm: number | null;
-  by: 'ADMIN' | 'GURU';
+  /** Who posted it: an administrator (for everyone), a Guru Swamy, or a Swami. */
+  by: 'ADMIN' | 'GURU' | 'SWAMI';
+  /** The poster's name, for a Guru Swamy's or a Swami's event. */
   guru: string | null;
   /** How many said interested / not interested. Everyone sees these. */
   interested: number;
@@ -34,7 +42,20 @@ export type Event = {
   myResponse: 'INTERESTED' | 'NOT_INTERESTED' | null;
   /** The viewer posted it (for admin events: the viewer is an admin). */
   own: boolean;
+  /** What kind of gathering. Set on every Guru Swamy event; may be empty on an administrator's or an older event. */
+  category: EventCategory | null;
+  /** The most Swamis who can come. null: open to everyone. */
+  capacity: number | null;
+  hostName: string;
+  hostPhone: string;
+  mapsUrl: string;
+  meals: EventMeal[];
+  details: string;
+  /** Shown to everyone nearby, not only the poster's group. */
+  openToAll: boolean;
 };
+export type EventCategory = 'PADI_POOJA' | 'BHAJAN' | 'SPECIAL_POOJA';
+export type EventMeal = 'BIKSHA' | 'ALPAHARAM';
 export type Pulse = Pick<Event, 'id' | 'interested' | 'notInterested' | 'myResponse'>;
 
 /** "Sat, 19 Dec, 6:00 PM" in India time, in the app's language. The same on every phone, whatever its time zone. */
